@@ -31,7 +31,8 @@
   import PopoutView from "./components/PopoutView.svelte";
 
   const isPopoutRoute =
-    typeof window !== "undefined" && window.location.pathname.startsWith("/popout");
+    typeof window !== "undefined" &&
+    new URLSearchParams(window.location.search).get("view") === "popout";
 
   let bootstrap = $state<AppBootstrapState | null>(null);
   let accounts = $state<AccountSummary[]>([]);

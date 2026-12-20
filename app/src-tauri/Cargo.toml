@@ -30,3 +30,6 @@ tokio = { version = "1.43", features = ["rt-multi-thread", "macros", "sync", "ti
 tracing = "0.1"
 tracing-subscriber = "0.3"
 wtfvault-core = { path = "../../crates/wtfvault-core" }
+
+[features]
+custom-protocol = ["tauri/custom-protocol"]
