@@ -1,0 +1,110 @@
+mod commands;
+mod daemon;
+mod tray;
+
+use daemon::QueuedRestore;
+use std::path::PathBuf;
+use std::sync::Arc;
+use tauri::{RunEvent, WindowEvent};
+use tokio::sync::Mutex;
+use wtfvault_core::config::{default_data_dir, AppConfig};
+
+pub struct AppState {
+    pub data_dir: PathBuf,
+    pub config_path: PathBuf,
+    pub config: Mutex<AppConfig>,
+    pub e2ee_passphrase: Mutex<Option<String>>,
+    pub queued_restore: Mutex<Option<QueuedRestore>>,
+}
+
+impl AppState {
+    pub fn new() -> Self {
+        let data_dir = default_data_dir();
+        let config_path = data_dir.join("config.json");
+        let config = AppConfig::load_or_default(&config_path).unwrap_or_default();
+        Self {
+            data_dir,
+            config_path,
+            config: Mutex::new(config),
+            e2ee_passphrase: Mutex::new(None),
+            queued_restore: Mutex::new(None),
+        }
+    }
+
+    pub async fn snapshot_context(&self) -> (AppConfig, Option<String>, PathBuf) {
+        let cfg = self.config.lock().await.clone();
+        let pass = self.e2ee_passphrase.lock().await.clone();
+        (cfg, pass, self.data_dir.clone())
+    }
+
+    pub async fn save_config(&self, cfg: AppConfig) {
+        let _ = cfg.save(&self.config_path);
+        *self.config.lock().await = cfg;
+    }
+
+    pub async fn set_queued_restore(&self, queued: QueuedRestore) {
+        *self.queued_restore.lock().await = Some(queued);
+    }
+
+    pub async fn take_queued_restore(&self) -> Option<QueuedRestore> {
+        self.queued_restore.lock().await.take()
+    }
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let _ = tracing_subscriber::fmt::try_init();
+    let app_state = Arc::new(AppState::new());
+
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec!["--minimized"]),
+        ))
+        .manage(app_state.clone())
+        .invoke_handler(tauri::generate_handler![
+            commands::get_app_state,
+            commands::update_settings,
+            commands::discover_all_accounts,
+            commands::rename_account,
+            commands::scan_flavor_addons,
+            commands::inspect_saved_variables,
+            commands::clear_addon_settings_cmd,
+            commands::compare_with_cloud,
+            commands::run_backup,
+            commands::run_restore,
+            commands::list_rollbacks_cmd,
+            commands::undo_rollback_cmd,
+            commands::google_drive_login,
+            commands::google_drive_logout,
+            commands::set_e2ee_passphrase,
+            commands::trigger_popout,
+            commands::dismiss_popout,
+        ])
+        .setup(move |app| {
+            let handle = app.handle().clone();
+            tray::setup_tray(&handle)?;
+            daemon::start_background_daemon(handle, app_state.clone());
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if window.label() == "popout" {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
+        .build(tauri::generate_context!())
+        .expect("failed to build WTFVault Tauri application");
+
+    app.run(|_app_handle, event| {
+        if let RunEvent::ExitRequested { api, code, .. } = event {
+            if code.is_none() {
+                api.prevent_exit();
+            }
+        }
+    });
+}

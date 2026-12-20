@@ -1,0 +1,246 @@
+use crate::AppState;
+use notify::RecursiveMode;
+use notify_debouncer_mini::new_debouncer;
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+use std::time::Duration;
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition};
+use wtfvault_core::cloud::GoogleDriveProvider;
+use wtfvault_core::safety::guards::{ProcessChecker, SysinfoProcessChecker};
+use wtfvault_core::safety::restore::RestoreOptions;
+use wtfvault_core::storage::crypto::CryptoConfig;
+use wtfvault_core::wow::discovery::{discover_accounts, discover_flavors};
+use wtfvault_core::{backup_account, restore_account_from_cloud};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PopoutPayload {
+    pub severity: String,
+    pub title: String,
+    pub message: String,
+    pub account_id: Option<String>,
+}
+
+pub fn show_popout(app: &AppHandle, payload: PopoutPayload) {
+    if let Some(win) = app.get_webview_window("popout") {
+        if let Ok(Some(monitor)) = win.current_monitor() {
+            let size = monitor.size();
+            let x = (size.width as i32) - 380;
+            let y = (size.height as i32) - 180;
+            let _ = win.set_position(PhysicalPosition::new(x.max(16), y.max(16)));
+        }
+        let _ = win.emit("popout-alert", &payload);
+        let _ = win.show();
+    }
+}
+
+pub fn start_background_daemon(app: AppHandle, state: Arc<AppState>) {
+    // 1. WoW process exit watcher + queued restore runner + periodic background sync
+    let app_loop = app.clone();
+    let state_loop = state.clone();
+    tauri::async_runtime::spawn(async move {
+        let checker = SysinfoProcessChecker;
+        let mut was_wow_running = false;
+        let mut ticks_since_sync: u64 = 0;
+
+        loop {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            let running = checker.running_wow_process();
+            let is_running = running.is_some();
+
+            if is_running != was_wow_running {
+                let _ = app_loop.emit("wow-process-changed", &running);
+            }
+
+            // WoW just exited -> execute any queued restore, or trigger a clean post-session sync
+            if was_wow_running && !is_running {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                if let Some(queued) = state_loop.take_queued_restore().await {
+                    let (cfg_snapshot, passphrase, data_dir) = state_loop.snapshot_context().await;
+                    if let Some(wow_root) = cfg_snapshot.wow_root.clone() {
+                        let provider = GoogleDriveProvider::new(cfg_snapshot.google_drive.clone());
+                        let crypto = passphrase
+                            .map(CryptoConfig::with_passphrase)
+                            .unwrap_or_else(CryptoConfig::none);
+                        let mut cfg_mut = cfg_snapshot;
+                        let res = restore_account_from_cloud(
+                            &provider,
+                            &wow_root,
+                            &queued.flavor,
+                            &queued.account_id,
+                            queued.manifest_path.as_deref(),
+                            &data_dir,
+                            &mut cfg_mut,
+                            &crypto,
+                            &checker,
+                            &queued.options,
+                        )
+                        .await;
+                        match res {
+                            Ok(_) => {
+                                state_loop.save_config(cfg_mut).await;
+                                show_popout(
+                                    &app_loop,
+                                    PopoutPayload {
+                                        severity: "success".into(),
+                                        title: "Queued restore completed".into(),
+                                        message: format!(
+                                            "Account {} restored cleanly after WoW exited.",
+                                            queued.account_id
+                                        ),
+                                        account_id: Some(queued.account_id),
+                                    },
+                                );
+                            }
+                            Err(e) => {
+                                show_popout(
+                                    &app_loop,
+                                    PopoutPayload {
+                                        severity: "error".into(),
+                                        title: "Queued restore failed".into(),
+                                        message: e.to_string(),
+                                        account_id: Some(queued.account_id),
+                                    },
+                                );
+                            }
+                        }
+                    }
+                } else {
+                    run_auto_sync_cycle(&app_loop, &state_loop).await;
+                    ticks_since_sync = 0;
+                }
+            }
+
+            was_wow_running = is_running;
+            ticks_since_sync += 10;
+
+            let interval_secs = {
+                let cfg = state_loop.config.lock().await;
+                if cfg.auto_sync_enabled {
+                    cfg.sync_interval_minutes.max(5) * 60
+                } else {
+                    u64::MAX
+                }
+            };
+
+            if !is_running && ticks_since_sync >= interval_secs {
+                ticks_since_sync = 0;
+                run_auto_sync_cycle(&app_loop, &state_loop).await;
+            }
+        }
+    });
+
+    // 2. Debounced WTF directory file watcher (signals UI when SavedVariables flush on /reload)
+    let app_watch = app;
+    let state_watch = state;
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build();
+        let Ok(rt) = rt else { return };
+        let wow_root = rt.block_on(async { state_watch.config.lock().await.wow_root.clone() });
+        let Some(root) = wow_root else { return };
+        let retail_wtf = root.join("_retail_").join("WTF");
+        if !retail_wtf.is_dir() {
+            return;
+        }
+        let app_emit = app_watch.clone();
+        if let Ok(mut debouncer) = new_debouncer(Duration::from_secs(5), move |res| {
+            if res.is_ok() {
+                let _ = app_emit.emit("wtf-files-changed", ());
+            }
+        }) {
+            let _ = debouncer
+                .watcher()
+                .watch(&retail_wtf, RecursiveMode::Recursive);
+            loop {
+                std::thread::sleep(Duration::from_secs(60));
+            }
+        }
+    });
+}
+
+async fn run_auto_sync_cycle(app: &AppHandle, state: &Arc<AppState>) {
+    let (mut cfg, passphrase, _) = state.snapshot_context().await;
+    let Some(wow_root) = cfg.wow_root.clone() else {
+        return;
+    };
+    if cfg.google_drive.client_id.trim().is_empty() {
+        return;
+    }
+    let provider = GoogleDriveProvider::new(cfg.google_drive.clone());
+    if !matches!(
+        wtfvault_core::cloud::CloudProvider::auth_status(&provider).await,
+        Ok(s) if s.connected
+    ) {
+        return;
+    }
+    let crypto = passphrase
+        .map(CryptoConfig::with_passphrase)
+        .unwrap_or_else(CryptoConfig::none);
+
+    for flavor in discover_flavors(&wow_root) {
+        if let Ok(accounts) = discover_accounts(&wow_root, &flavor.id, &cfg) {
+            for acc in accounts {
+                match backup_account(
+                    &provider,
+                    &wow_root,
+                    &flavor.id,
+                    &acc.account_id,
+                    &mut cfg,
+                    &crypto,
+                    false,
+                )
+                .await
+                {
+                    Ok(res) if res.uploaded_blobs > 0 && !cfg.quiet_popouts => {
+                        show_popout(
+                            app,
+                            PopoutPayload {
+                                severity: "success".into(),
+                                title: "Backup synced".into(),
+                                message: format!(
+                                    "Account {} synced ({} updated blobs).",
+                                    acc.nickname.as_deref().unwrap_or(&acc.account_id),
+                                    res.uploaded_blobs
+                                ),
+                                account_id: Some(acc.account_id),
+                            },
+                        );
+                    }
+                    Err(wtfvault_core::error::VaultError::EmptyAccountGuard(reason)) => {
+                        show_popout(
+                            app,
+                            PopoutPayload {
+                                severity: "danger".into(),
+                                title: "Upload paused by Empty Account Guard".into(),
+                                message: reason,
+                                account_id: Some(acc.account_id),
+                            },
+                        );
+                    }
+                    Err(wtfvault_core::error::VaultError::Conflict(reason)) => {
+                        show_popout(
+                            app,
+                            PopoutPayload {
+                                severity: "warning".into(),
+                                title: "Sync conflict detected".into(),
+                                message: reason,
+                                account_id: Some(acc.account_id),
+                            },
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    state.save_config(cfg).await;
+}
+
+#[derive(Debug, Clone)]
+pub struct QueuedRestore {
+    pub flavor: String,
+    pub account_id: String,
+    pub manifest_path: Option<String>,
+    pub options: RestoreOptions,
+}
