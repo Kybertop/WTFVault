@@ -1,0 +1,15 @@
+pub mod addons;
+pub mod config_wtf;
+pub mod discovery;
+
+pub use addons::{scan_addons_dir, AddOnClassification, AddOnInfo, AddOnsScanResult};
+pub use config_wtf::{
+    is_hardware_cvar, merge_portable_config_wtf, parse_config_wtf, serialize_config_wtf,
+    set_sync_cvars_disabled, split_config_wtf, ConfigWtfData, SplitConfigWtf,
+    BLIZZARD_SYNC_CVARS,
+};
+pub use discovery::{
+    detect_wow_install_roots, discover_accounts, discover_flavors, is_excluded_wtf_file,
+    AccountSummary, CharacterSummary, CompanionIntegrity, FlavorInfo, SavedVarFileInfo,
+    KNOWN_FLAVORS,
+};

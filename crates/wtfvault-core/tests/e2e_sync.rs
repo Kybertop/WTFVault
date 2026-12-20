@@ -1,0 +1,325 @@
+use std::path::Path;
+use tempfile::tempdir;
+use wtfvault_core::cloud::{CloudProvider, LocalDirProvider};
+use wtfvault_core::config::{AddOnsSyncMode, AppConfig, ConfigWtfRestoreMode};
+use wtfvault_core::error::VaultError;
+use wtfvault_core::lua_parser::parse_saved_variables;
+use wtfvault_core::safety::conflict::SyncState;
+use wtfvault_core::safety::guards::ProcessChecker;
+use wtfvault_core::safety::restore::{list_rollbacks, undo_rollback, RestoreOptions};
+use wtfvault_core::storage::crypto::CryptoConfig;
+use wtfvault_core::wow::config_wtf::parse_config_wtf;
+use wtfvault_core::wow::discovery::discover_accounts;
+use wtfvault_core::{backup_account, compare_account_with_cloud, restore_account_from_cloud};
+
+struct MockProcessChecker {
+    running: Option<String>,
+}
+
+impl ProcessChecker for MockProcessChecker {
+    fn running_wow_process(&self) -> Option<String> {
+        self.running.clone()
+    }
+}
+
+fn create_fake_wow(root: &Path, gpu: &str, ui_scale: &str, elv_profile: &str) {
+    let retail = root.join("_retail_");
+    let wtf = retail.join("WTF");
+    let acc = wtf.join("Account").join("12345678#1");
+    let acc_sv = acc.join("SavedVariables");
+    let char_dir = acc.join("Silvermoon").join("Kayle");
+    let char_sv = char_dir.join("SavedVariables");
+    let addons = retail.join("Interface").join("AddOns");
+
+    std::fs::create_dir_all(&acc_sv).unwrap();
+    std::fs::create_dir_all(&char_sv).unwrap();
+    std::fs::create_dir_all(addons.join("ElvUI")).unwrap();
+    std::fs::create_dir_all(addons.join("MyCustomAddon")).unwrap();
+    std::fs::create_dir_all(retail.join("Interface").join("Fonts")).unwrap();
+
+    std::fs::write(
+        wtf.join("Config.wtf"),
+        format!(
+            "SET gxAdapter \"{gpu}\"\nSET gxFullscreenResolution \"2560x1440\"\nSET uiScale \"{ui_scale}\"\nSET synchronizeConfig \"1\"\nSET synchronizeBindings \"1\"\n"
+        ),
+    )
+    .unwrap();
+
+    std::fs::write(
+        acc_sv.join("WTFVault.lua"),
+        r#"
+WTFVaultDB = {
+    ["integrity"] = {
+        ["populated"] = true,
+        ["addonVersion"] = "0.1.0",
+        ["lastSavedUtc"] = 1766240000,
+    },
+    ["characters"] = {
+        ["Silvermoon-Kayle"] = {
+            ["name"] = "Kayle",
+            ["realm"] = "Silvermoon",
+            ["classFile"] = "PALADIN",
+            ["level"] = 80,
+            ["specName"] = "Retribution",
+            ["faction"] = "Alliance",
+        },
+    },
+}
+"#,
+    )
+    .unwrap();
+
+    std::fs::write(
+        acc_sv.join("ElvUI.lua"),
+        format!(
+            "ElvDB = {{\n\t[\"profileKeys\"] = {{\n\t\t[\"Kayle - Silvermoon\"] = \"{elv_profile}\",\n\t}},\n\t[\"profiles\"] = {{\n\t\t[\"{elv_profile}\"] = {{ [\"scale\"] = 0.71 }},\n\t}},\n}}\n"
+        ),
+    )
+    .unwrap();
+    // Excluded files that must NEVER be uploaded
+    std::fs::write(acc_sv.join("ElvUI.lua.bak"), "STALE_BAK").unwrap();
+    std::fs::write(acc.join("cache.md5"), "STALE_MD5").unwrap();
+
+    std::fs::write(
+        char_sv.join("Mounto.lua"),
+        "MountoCharDB = { [\"fav\"] = true }\n",
+    )
+    .unwrap();
+    std::fs::write(char_dir.join("chat-cache.txt"), "WINDOW 1\n").unwrap();
+
+    // Public addon (has Curse ID)
+    std::fs::write(
+        addons.join("ElvUI").join("ElvUI.toc"),
+        "## Interface: 120107\n## Title: ElvUI\n## Version: 14.0\n## X-Curse-Project-ID: 99999\n",
+    )
+    .unwrap();
+    std::fs::write(addons.join("ElvUI").join("Core.lua"), "-- public addon code").unwrap();
+
+    // Custom addon (no Curse/Wago ID -> backed up in Hybrid mode)
+    std::fs::write(
+        addons.join("MyCustomAddon").join("MyCustomAddon.toc"),
+        "## Interface: 120107\n## Title: MyCustomAddon\n## Version: 1.0\n",
+    )
+    .unwrap();
+    std::fs::write(
+        addons.join("MyCustomAddon").join("Main.lua"),
+        "-- my custom local addon",
+    )
+    .unwrap();
+
+    // Custom font
+    std::fs::write(
+        retail.join("Interface").join("Fonts").join("custom.ttf"),
+        b"FONTBYTES",
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn full_e2e_backup_restore_rollback_and_guards() {
+    let pc1_dir = tempdir().unwrap();
+    let pc2_dir = tempdir().unwrap();
+    let cloud_dir = tempdir().unwrap();
+    let data_dir = tempdir().unwrap();
+
+    create_fake_wow(pc1_dir.path(), "NVIDIA RTX 4090", "0.71", "RaidMain");
+    create_fake_wow(pc2_dir.path(), "AMD RX 7800 XT", "1.00", "OldDefault");
+
+    let provider = LocalDirProvider::new(cloud_dir.path()).unwrap();
+    let crypto = CryptoConfig::with_passphrase("vault-test-passphrase");
+    let no_wow = MockProcessChecker { running: None };
+    let wow_running = MockProcessChecker {
+        running: Some("Wow.exe".to_string()),
+    };
+
+    let mut pc1_cfg = AppConfig::default();
+    pc1_cfg.machine_name = "PC-1".into();
+    pc1_cfg.e2ee_enabled = true;
+    pc1_cfg.addons_sync_mode = AddOnsSyncMode::Hybrid;
+    pc1_cfg.set_nickname("_retail_", "12345678#1", "Main EU".into());
+
+    // Discovery enriches character from companion WTFVault.lua
+    let discovered = discover_accounts(pc1_dir.path(), "_retail_", &pc1_cfg).unwrap();
+    assert_eq!(discovered.len(), 1);
+    assert_eq!(discovered[0].nickname.as_deref(), Some("Main EU"));
+    assert_eq!(discovered[0].characters[0].class_file.as_deref(), Some("PALADIN"));
+    assert_eq!(discovered[0].characters[0].level, Some(80));
+
+    // 1. First backup from PC-1
+    let b1 = backup_account(
+        &provider,
+        pc1_dir.path(),
+        "_retail_",
+        "12345678#1",
+        &mut pc1_cfg,
+        &crypto,
+        false,
+    )
+    .await
+    .unwrap();
+    assert!(b1.uploaded_blobs > 0);
+    assert_eq!(b1.deduplicated_blobs, 0);
+
+    // Second backup with no changes -> 100% deduplicated
+    let b2 = backup_account(
+        &provider,
+        pc1_dir.path(),
+        "_retail_",
+        "12345678#1",
+        &mut pc1_cfg,
+        &crypto,
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(b2.uploaded_blobs, 0);
+    assert_eq!(b2.deduplicated_blobs, b1.uploaded_blobs);
+
+    // Verify excluded files were NOT backed up, and public addon code was NOT uploaded in Hybrid
+    let idx = provider.get_index().await.unwrap().unwrap();
+    let acc_idx = idx.accounts.get("_retail_::12345678#1").unwrap();
+    let manifest = wtfvault_core::fetch_cloud_manifest(&provider, &acc_idx.latest_manifest_path)
+        .await
+        .unwrap();
+    assert!(!manifest.files.keys().any(|k| k.ends_with(".lua.bak")));
+    assert!(!manifest.files.keys().any(|k| k.ends_with("cache.md5")));
+    assert!(manifest
+        .files
+        .contains_key("Interface/AddOns/MyCustomAddon/Main.lua"));
+    assert!(manifest.files.contains_key("Interface/Fonts/custom.ttf"));
+    assert!(!manifest
+        .files
+        .contains_key("Interface/AddOns/ElvUI/Core.lua"));
+
+    // 2. Guard 2: Restore MUST be blocked while Wow.exe is running
+    let mut pc2_cfg = AppConfig::default();
+    pc2_cfg.machine_name = "PC-2".into();
+    pc2_cfg.e2ee_enabled = true;
+
+    let opts = RestoreOptions {
+        config_wtf_mode: ConfigWtfRestoreMode::PortableOnly,
+        override_blizzard_server_sync: true,
+        restore_addons: true,
+        rollback_retention: 5,
+    };
+
+    let err = restore_account_from_cloud(
+        &provider,
+        pc2_dir.path(),
+        "_retail_",
+        "12345678#1",
+        None,
+        data_dir.path(),
+        &mut pc2_cfg,
+        &crypto,
+        &wow_running,
+        &opts,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, VaultError::WowRunning(_)));
+
+    // 3. Atomic restore to PC-2 with PortableOnly + Blizzard Server Sync Handoff
+    let receipt = restore_account_from_cloud(
+        &provider,
+        pc2_dir.path(),
+        "_retail_",
+        "12345678#1",
+        None,
+        data_dir.path(),
+        &mut pc2_cfg,
+        &crypto,
+        &no_wow,
+        &opts,
+    )
+    .await
+    .unwrap();
+
+    // PC-2 keeps its own AMD GPU, gets PC-1's uiScale 0.71, and has synchronizeConfig set to 0
+    let pc2_cfg_wtf = parse_config_wtf(
+        &std::fs::read_to_string(pc2_dir.path().join("_retail_/WTF/Config.wtf")).unwrap(),
+    );
+    assert_eq!(
+        pc2_cfg_wtf.cvars.get("gxAdapter").map(String::as_str),
+        Some("AMD RX 7800 XT")
+    );
+    assert_eq!(
+        pc2_cfg_wtf.cvars.get("uiScale").map(String::as_str),
+        Some("0.71")
+    );
+    assert_eq!(
+        pc2_cfg_wtf.cvars.get("synchronizeConfig").map(String::as_str),
+        Some("0")
+    );
+
+    // Companion WTFVault.lua received restorePendingSyncCVars handoff
+    let pc2_wv = parse_saved_variables(
+        &std::fs::read_to_string(
+            pc2_dir
+                .path()
+                .join("_retail_/WTF/Account/12345678#1/SavedVariables/WTFVault.lua"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    if let wtfvault_core::lua_parser::LuaValue::Table(t) = pc2_wv.get("WTFVaultDB").unwrap() {
+        assert!(t.get_table("restorePendingSyncCVars").is_some());
+    } else {
+        panic!("expected WTFVaultDB table");
+    }
+
+    // Stale .lua.bak and cache.md5 were cleaned up on PC-2
+    assert!(!pc2_dir
+        .path()
+        .join("_retail_/WTF/Account/12345678#1/SavedVariables/ElvUI.lua.bak")
+        .exists());
+    assert!(!pc2_dir
+        .path()
+        .join("_retail_/WTF/Account/12345678#1/cache.md5")
+        .exists());
+
+    // 4. 1-Click Rollback restores PC-2's original OldDefault profile & uiScale 1.00
+    let rollbacks = list_rollbacks(data_dir.path()).unwrap();
+    assert_eq!(rollbacks.len(), 1);
+    undo_rollback(data_dir.path(), &receipt.rollback_id, &no_wow).unwrap();
+
+    let rolled_back_elv = std::fs::read_to_string(
+        pc2_dir
+            .path()
+            .join("_retail_/WTF/Account/12345678#1/SavedVariables/ElvUI.lua"),
+    )
+    .unwrap();
+    assert!(rolled_back_elv.contains("OldDefault"));
+    let rolled_back_cfg = parse_config_wtf(
+        &std::fs::read_to_string(pc2_dir.path().join("_retail_/WTF/Config.wtf")).unwrap(),
+    );
+    assert_eq!(
+        rolled_back_cfg.cvars.get("uiScale").map(String::as_str),
+        Some("1.00")
+    );
+
+    // 5. Guard 1: Empty Account Guard blocks auto-upload if SavedVariables are wiped
+    std::fs::remove_dir_all(pc1_dir.path().join("_retail_/WTF/Account/12345678#1/SavedVariables"))
+        .unwrap();
+    std::fs::create_dir_all(pc1_dir.path().join("_retail_/WTF/Account/12345678#1/SavedVariables"))
+        .unwrap();
+    let guard_err = backup_account(
+        &provider,
+        pc1_dir.path(),
+        "_retail_",
+        "12345678#1",
+        &mut pc1_cfg,
+        &crypto,
+        false,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(guard_err, VaultError::EmptyAccountGuard(_)));
+
+    // 6. Guard 4: 3-Way Conflict Detection when PC-2 has diverged local state
+    let diff = compare_account_with_cloud(&provider, pc2_dir.path(), "_retail_", "12345678#1", &pc2_cfg)
+        .await
+        .unwrap();
+    assert_eq!(diff.state, SyncState::LocalAhead);
+    assert!(diff.changed_addons.iter().any(|a| a == "ElvUI"));
+}
