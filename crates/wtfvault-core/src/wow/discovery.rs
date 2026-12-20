@@ -128,7 +128,7 @@ fn read_companion_db(
     BTreeMap<String, (Option<String>, Option<u32>, Option<String>, Option<String>, Option<i64>)>,
 ) {
     let db_path = account_path.join("SavedVariables").join("WTFVault.lua");
-    let raw = match std::fs::read_to_string(&db_path) {
+    let raw = match std::fs::read(&db_path).map(|b| String::from_utf8_lossy(&b).into_owned()) {
         Ok(s) => s,
         Err(_) => return (None, BTreeMap::new()),
     };

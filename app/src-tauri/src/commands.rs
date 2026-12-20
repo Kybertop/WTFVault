@@ -201,7 +201,8 @@ pub async fn inspect_saved_variables(
         }
     }
     let meta = std::fs::metadata(&target).map_err(map_err)?;
-    let raw = std::fs::read_to_string(&target).map_err(map_err)?;
+    let raw_bytes = std::fs::read(&target).map_err(map_err)?;
+    let raw = String::from_utf8_lossy(&raw_bytes);
     let vars = parse_saved_variables(&raw).map_err(map_err)?;
     let profiles = detect_profiles(&vars);
     let roots = vars

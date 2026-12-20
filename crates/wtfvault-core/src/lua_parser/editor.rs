@@ -57,7 +57,7 @@ pub fn clear_addon_settings(
             })
         }
         ClearScope::RootVariable { root_var } => {
-            let content = std::fs::read_to_string(sv_file_path)?;
+            let content = String::from_utf8_lossy(&std::fs::read(sv_file_path)?).into_owned();
             let mut vars = parse_saved_variables(&content)?;
             vars.remove(&root_var);
             let out = format_lua_file(&vars);
@@ -72,7 +72,7 @@ pub fn clear_addon_settings(
             root_var,
             profile_name,
         } => {
-            let content = std::fs::read_to_string(sv_file_path)?;
+            let content = String::from_utf8_lossy(&std::fs::read(sv_file_path)?).into_owned();
             let mut vars = parse_saved_variables(&content)?;
             if let Some(LuaValue::Table(root_tbl)) = vars.get_mut(&root_var) {
                 if let Some(LuaValue::Table(profs)) = root_tbl.map.get_mut("profiles") {

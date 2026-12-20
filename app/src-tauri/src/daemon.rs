@@ -144,7 +144,7 @@ pub fn start_background_daemon(app: AppHandle, state: Arc<AppState>) {
             return;
         }
         let app_emit = app_watch.clone();
-        if let Ok(mut debouncer) = new_debouncer(Duration::from_secs(5), move |res| {
+        if let Ok(mut debouncer) = new_debouncer(Duration::from_secs(5), move |res: notify_debouncer_mini::DebounceEventResult| {
             if res.is_ok() {
                 let _ = app_emit.emit("wtf-files-changed", ());
             }
