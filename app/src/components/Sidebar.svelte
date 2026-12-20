@@ -7,16 +7,19 @@
   let {
     accounts = [],
     selectedKey = null,
+    mainAccountKey = null,
     activeView = "overview",
     activeProvider = "mega",
     cloudAuth,
-    cloudQuota = null,
+    cloudQuota,
     onSelectAccount,
     onSelectView,
     onRenameAccount,
+    onSetMainAccount,
   }: {
     accounts: AccountSummary[];
     selectedKey: string | null;
+    mainAccountKey?: string | null;
     activeView: NavView;
     activeProvider?: CloudProviderKind;
     cloudAuth: AuthStatus;
@@ -24,8 +27,18 @@
     onSelectAccount: (flavor: string, accountId: string) => void;
     onSelectView: (view: NavView) => void;
     onRenameAccount: (flavor: string, accountId: string, nickname: string) => Promise<void>;
+    onSetMainAccount?: (key: string | null) => void;
   } = $props();
 
+  let sortedAccounts = $derived(
+    [...accounts].sort((a, b) => {
+      const ka = a.flavor + "::" + a.account_id;
+      const kb = b.flavor + "::" + b.account_id;
+      if (ka === mainAccountKey) return -1;
+      if (kb === mainAccountKey) return 1;
+      return a.account_id.localeCompare(b.account_id);
+    })
+  );
   let editingKey = $state<string | null>(null);
   let editValue = $state("");
 
@@ -121,7 +134,7 @@
             No accounts detected. Set your World of Warcraft path in Cloud &amp; Security.
           </div>
         {:else}
-          {#each accounts as acc}
+          {#each sortedAccounts as acc}
             {@const key = acc.flavor + "::" + acc.account_id}
             {@const isSelected = selectedKey === key}
             <div

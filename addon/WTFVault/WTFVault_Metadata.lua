@@ -8,6 +8,19 @@ local function SafeMeta(addonIndex, field)
     return nil
 end
 
+local function Round1(v)
+    if type(v) ~= "number" then
+        return 0
+    end
+    return math.floor(v * 10 + 0.5) / 10
+end
+
+function ns:GetCurrentProfileKey()
+    local name, realm = UnitFullName("player")
+    realm = realm or GetRealmName() or "Unknown"
+    return (name or "Unknown") .. " - " .. realm
+end
+
 function ns:CollectCharacterMetadata(nowUtc)
     local guid = UnitGUID("player")
     local name, realm = UnitFullName("player")
@@ -17,6 +30,32 @@ function ns:CollectCharacterMetadata(nowUtc)
     local _, raceFile = UnitRace("player")
     local faction = UnitFactionGroup("player") or "Neutral"
     local level = UnitLevel("player") or 0
+    local moneyCopper = (GetMoney and GetMoney()) or 0
+
+    local ilvlOverall, ilvlEquipped = 0, 0
+    if GetAverageItemLevel then
+        local ok, avg, eq = pcall(GetAverageItemLevel)
+        if ok then
+            ilvlOverall = Round1(avg or 0)
+            ilvlEquipped = Round1(eq or 0)
+        end
+    end
+
+    local guildName = nil
+    if GetGuildInfo then
+        local ok, g = pcall(GetGuildInfo, "player")
+        if ok and g and g ~= "" then
+            guildName = g
+        end
+    end
+
+    local zoneName = ""
+    if GetRealZoneText then
+        zoneName = GetRealZoneText() or ""
+    end
+    if zoneName == "" and GetZoneText then
+        zoneName = GetZoneText() or ""
+    end
 
     local specIndex = C_SpecializationInfo and C_SpecializationInfo.GetSpecialization and C_SpecializationInfo.GetSpecialization() or GetSpecialization()
     local specId, specName = 0, ""
@@ -33,18 +72,30 @@ function ns:CollectCharacterMetadata(nowUtc)
     end
 
     local charKey = normalizedRealm .. "-" .. (name or "Unknown")
+    local prev = WTFVaultDB.characters[charKey]
+    local firstSeenUtc = (type(prev) == "table" and prev.firstSeenUtc) or nowUtc
+    local isNewChar = (type(prev) == "table" and prev.isNewCharacter) or (not WTFVaultCharDB.initialized)
+
     local record = {
         guid = guid or "",
         name = name or "Unknown",
         realm = realm,
         normalizedRealm = normalizedRealm,
+        profileKey = (name or "Unknown") .. " - " .. realm,
         classFile = classFile or "UNKNOWN",
         classId = classId or 0,
         raceFile = raceFile or "",
         faction = faction,
         level = level,
+        moneyCopper = moneyCopper,
+        ilvlOverall = ilvlOverall,
+        ilvlEquipped = ilvlEquipped,
+        guildName = guildName,
+        zoneName = zoneName,
         specId = specId,
         specName = specName,
+        firstSeenUtc = firstSeenUtc,
+        isNewCharacter = isNewChar,
         lastSeenUtc = nowUtc,
     }
 

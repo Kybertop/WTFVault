@@ -91,6 +91,9 @@ pub fn run() {
             commands::open_external_url,
             commands::update_settings,
             commands::set_active_cloud_provider,
+            commands::set_main_account,
+            commands::set_main_character_template,
+            commands::copy_character_settings_cmd,
             commands::mega_login,
             commands::mega_logout,
             commands::discover_all_accounts,
@@ -112,6 +115,15 @@ pub fn run() {
         .setup(move |app| {
             let handle = app.handle().clone();
             tray::setup_tray(&handle)?;
+            let st_init = app_state.clone();
+            tauri::async_runtime::spawn(async move {
+                let cfg = st_init.config.lock().await.clone();
+                if cfg.auto_install_addon {
+                    if let Some(root) = cfg.wow_root.as_deref() {
+                        let _ = commands::ensure_companion_addon_for_root(root);
+                    }
+                }
+            });
             daemon::start_background_daemon(handle, app_state.clone());
             Ok(())
         })

@@ -57,6 +57,11 @@ pub struct CharacterSummary {
     pub level: Option<u32>,
     pub spec_name: Option<String>,
     pub faction: Option<String>,
+    pub money_copper: Option<u64>,
+    pub ilvl_equipped: Option<f32>,
+    pub ilvl_overall: Option<f32>,
+    pub guild_name: Option<String>,
+    pub zone_name: Option<String>,
     pub last_seen_utc: Option<i64>,
     pub saved_vars_count: usize,
     pub total_bytes: u64,
@@ -72,6 +77,7 @@ pub struct AccountSummary {
     pub account_saved_vars: Vec<SavedVarFileInfo>,
     pub total_saved_vars_count: usize,
     pub total_bytes: u64,
+    pub total_money_copper: u64,
     pub companion_integrity: Option<CompanionIntegrity>,
 }
 
@@ -313,12 +319,23 @@ pub fn discover_flavors(wow_root: &Path) -> Vec<FlavorInfo> {
     flavors
 }
 
+#[derive(Debug, Clone, Default)]
+struct CompanionCharMeta {
+    class_file: Option<String>,
+    level: Option<u32>,
+    spec_name: Option<String>,
+    faction: Option<String>,
+    money_copper: Option<u64>,
+    ilvl_equipped: Option<f32>,
+    ilvl_overall: Option<f32>,
+    guild_name: Option<String>,
+    zone_name: Option<String>,
+    last_seen_utc: Option<i64>,
+}
+
 fn read_companion_db(
     account_path: &Path,
-) -> (
-    Option<CompanionIntegrity>,
-    BTreeMap<String, (Option<String>, Option<u32>, Option<String>, Option<String>, Option<i64>)>,
-) {
+) -> (Option<CompanionIntegrity>, BTreeMap<String, CompanionCharMeta>) {
     let db_path = account_path.join("SavedVariables").join("WTFVault.lua");
     let raw = match std::fs::read(&db_path).map(|b| String::from_utf8_lossy(&b).into_owned()) {
         Ok(s) => s,
@@ -351,13 +368,18 @@ fn read_companion_db(
                     let lookup = format!("{}::{}", realm.to_lowercase(), name.to_lowercase());
                     char_meta.insert(
                         lookup,
-                        (
-                            ct.get_str("classFile").map(String::from),
-                            ct.get_number("level").map(|n| n as u32),
-                            ct.get_str("specName").map(String::from),
-                            ct.get_str("faction").map(String::from),
-                            ct.get_number("lastSeenUtc").map(|n| n as i64),
-                        ),
+                        CompanionCharMeta {
+                            class_file: ct.get_str("classFile").map(String::from),
+                            level: ct.get_number("level").map(|n| n as u32),
+                            spec_name: ct.get_str("specName").map(String::from),
+                            faction: ct.get_str("faction").map(String::from),
+                            money_copper: ct.get_number("moneyCopper").map(|n| n.max(0.0) as u64),
+                            ilvl_equipped: ct.get_number("ilvlEquipped").map(|n| n as f32),
+                            ilvl_overall: ct.get_number("ilvlOverall").map(|n| n as f32),
+                            guild_name: ct.get_str("guildName").map(String::from),
+                            zone_name: ct.get_str("zoneName").map(String::from),
+                            last_seen_utc: ct.get_number("lastSeenUtc").map(|n| n as i64),
+                        },
                     );
                 }
             }
@@ -460,19 +482,21 @@ pub fn discover_accounts(
 
                         let lookup =
                             format!("{}::{}", realm_name.to_lowercase(), char_name.to_lowercase());
-                        let (class_file, level, spec_name, faction, last_seen_utc) = char_meta
-                            .get(&lookup)
-                            .cloned()
-                            .unwrap_or((None, None, None, None, None));
+                        let meta = char_meta.get(&lookup).cloned().unwrap_or_default();
 
                         characters.push(CharacterSummary {
                             name: char_name,
                             realm: realm_name.clone(),
-                            class_file,
-                            level,
-                            spec_name,
-                            faction,
-                            last_seen_utc,
+                            class_file: meta.class_file,
+                            level: meta.level,
+                            spec_name: meta.spec_name,
+                            faction: meta.faction,
+                            money_copper: meta.money_copper,
+                            ilvl_equipped: meta.ilvl_equipped,
+                            ilvl_overall: meta.ilvl_overall,
+                            guild_name: meta.guild_name,
+                            zone_name: meta.zone_name,
+                            last_seen_utc: meta.last_seen_utc,
                             saved_vars_count: char_sv.len(),
                             total_bytes: char_bytes,
                         });
@@ -483,6 +507,11 @@ pub fn discover_accounts(
 
         characters.sort_by(|a, b| a.realm.cmp(&b.realm).then(a.name.cmp(&b.name)));
 
+        let total_money_copper: u64 = characters
+            .iter()
+            .filter_map(|c| c.money_copper)
+            .sum();
+
         accounts.push(AccountSummary {
             flavor: flavor.to_string(),
             nickname: config.nickname_for(flavor, &account_id).map(String::from),
@@ -492,6 +521,7 @@ pub fn discover_accounts(
             account_saved_vars,
             total_saved_vars_count,
             total_bytes,
+            total_money_copper,
             companion_integrity,
         });
     }

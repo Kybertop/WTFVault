@@ -18,6 +18,7 @@
     renameAccount,
     runBackup,
     runRestore,
+    setMainAccount,
     scanFlavorAddons,
     undoRollback,
   } from "./lib/api";
@@ -64,7 +65,9 @@
     accounts = accs;
     rollbacks = rbs;
     if (!selectedKey && accs.length > 0) {
-      selectedKey = accs[0].flavor + "::" + accs[0].account_id;
+      const mainKey = bs.config.main_account_key;
+      const hasMain = mainKey && accs.some((a) => a.flavor + "::" + a.account_id === mainKey);
+      selectedKey = hasMain && mainKey ? mainKey : accs[0].flavor + "::" + accs[0].account_id;
     }
     const sel = accs.find((a) => a.flavor + "::" + a.account_id === selectedKey);
     if (sel) {
@@ -76,6 +79,16 @@
     selectedKey = flavor + "::" + accountId;
     initialTreeRelPath = null;
     addonsScan = await scanFlavorAddons(flavor).catch(() => null);
+  }
+
+  async function handleSetMainAccount(key: string | null) {
+    try {
+      await setMainAccount(key);
+      await refreshAll();
+      banner = { tone: "emerald", text: key ? "Main account updated." : "Main account cleared." };
+    } catch (e) {
+      banner = { tone: "crimson", text: String(e) };
+    }
   }
 
   async function handleRenameAccount(flavor: string, accountId: string, nickname: string) {
@@ -204,12 +217,14 @@
       <Sidebar
         {accounts}
         {selectedKey}
+        mainAccountKey={bootstrap.config.main_account_key}
         {activeView}
         cloudAuth={bootstrap.cloud_auth}
         cloudQuota={bootstrap.cloud_quota}
         onSelectAccount={handleSelectAccount}
         onSelectView={(v) => (activeView = v)}
         onRenameAccount={handleRenameAccount}
+        onSetMainAccount={handleSetMainAccount}
       />
 
       <main class="flex-1 flex flex-col min-w-0 min-h-0 bg-[#0B0C0F]">
@@ -226,13 +241,17 @@
           </div>
         {/if}
 
-        <div class="flex-1 min-h-0">
+        <div class="flex-1 min-h-0 overflow-y-auto">
           {#if activeView === "overview"}
             <AccountOverview
               account={selectedAccount}
               {addonsScan}
               wowRunning={Boolean(bootstrap.running_wow_process)}
               {busy}
+              isMainAccount={selectedKey === bootstrap.config.main_account_key}
+              mainCharTemplate={selectedKey ? (bootstrap.config.main_character_per_account[selectedKey] ?? null) : null}
+              onToggleMainAccount={() => handleSetMainAccount(selectedKey === bootstrap?.config.main_account_key ? null : selectedKey)}
+              onRefresh={refreshAll}
               onBackupNow={() => handleBackupNow(false)}
               onOpenCompare={handleOpenCompare}
               onOpenTreeFile={(rel) => {

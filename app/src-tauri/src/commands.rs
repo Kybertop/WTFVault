@@ -7,7 +7,8 @@ use tauri::{AppHandle, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 use wtfvault_core::cloud::{AuthStatus, CloudProvider, GoogleDriveProvider, StorageQuota};
 use wtfvault_core::config::{
-    AddOnsSyncMode, AppConfig, CloudProviderKind, ConfigWtfRestoreMode, GoogleDriveSettings,
+    AddOnsSyncMode, AppConfig, BackupScope, CloudProviderKind, ConfigWtfRestoreMode,
+    GoogleDriveSettings, MainCharacterRef,
 };
 use wtfvault_core::lua_parser::editor::{clear_addon_settings, ClearScope, ClearSettingsResult};
 use wtfvault_core::lua_parser::parser::{parse_saved_variables, LuaTreeNode};
@@ -20,6 +21,7 @@ use wtfvault_core::safety::restore::{
 use wtfvault_core::storage::atomic::atomic_write_bytes;
 use wtfvault_core::storage::crypto::CryptoConfig;
 use wtfvault_core::wow::addons::{scan_addons_dir, AddOnsScanResult};
+use wtfvault_core::wow::char_clone::{copy_character_settings, CharCloneResult};
 use wtfvault_core::wow::discovery::{
     discover_accounts, discover_flavors, discover_wow_installations, AccountSummary,
     DetectedWowInstallation, FlavorInfo,
@@ -28,7 +30,9 @@ use wtfvault_core::{
     backup_account, compare_account_with_cloud, restore_account_from_cloud, BackupResult,
 };
 
-const ADDON_FILES: &[(&str, &str)] = &[
+pub const EMBEDDED_ADDON_VERSION: &str = "0.2.0";
+
+pub const ADDON_FILES: &[(&str, &str)] = &[
     ("WTFVault.toc", include_str!("../../../addon/WTFVault/WTFVault.toc")),
     ("WTFVault.lua", include_str!("../../../addon/WTFVault/WTFVault.lua")),
     (
@@ -44,6 +48,38 @@ const ADDON_FILES: &[(&str, &str)] = &[
         include_str!("../../../addon/WTFVault/WTFVault_UI.lua"),
     ),
 ];
+
+
+pub fn ensure_companion_addon_for_root(wow_root: &std::path::Path) -> Vec<PathBuf> {
+    let mut installed = Vec::new();
+    for flavor in discover_flavors(wow_root) {
+        let addon_dir = flavor
+            .path
+            .join("Interface")
+            .join("AddOns")
+            .join("WTFVault");
+        let toc_path = addon_dir.join("WTFVault.toc");
+        let needs_install = match std::fs::read_to_string(&toc_path) {
+            Ok(txt) => !txt.contains(&format!("Version: {EMBEDDED_ADDON_VERSION}")),
+            Err(_) => true,
+        };
+        if needs_install {
+            if std::fs::create_dir_all(&addon_dir).is_ok() {
+                let mut ok = true;
+                for &(name, contents) in ADDON_FILES {
+                    if atomic_write_bytes(&addon_dir.join(name), contents.as_bytes()).is_err() {
+                        ok = false;
+                        break;
+                    }
+                }
+                if ok {
+                    installed.push(addon_dir);
+                }
+            }
+        }
+    }
+    installed
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AppBootstrapState {
@@ -71,6 +107,10 @@ pub struct LuaInspectionResult {
 pub struct SettingsPatch {
     pub wow_root: Option<PathBuf>,
     pub onboarding_completed: Option<bool>,
+    pub main_account_key: Option<String>,
+    pub clear_main_account: Option<bool>,
+    pub backup_scope: Option<BackupScope>,
+    pub auto_install_addon: Option<bool>,
     pub active_cloud_provider: Option<CloudProviderKind>,
     pub local_vault_dir: Option<PathBuf>,
     pub clear_local_vault_dir: Option<bool>,
@@ -101,6 +141,11 @@ pub async fn get_app_state(state: State<'_, Arc<AppState>>) -> Result<AppBootstr
         if let Some(first) = detected_wow_roots.first() {
             cfg.wow_root = Some(first.clone());
             state.save_config(cfg.clone()).await;
+        }
+    }
+    if cfg.auto_install_addon {
+        if let Some(root) = cfg.wow_root.as_deref() {
+            let _ = ensure_companion_addon_for_root(root);
         }
     }
 
@@ -235,6 +280,17 @@ pub async fn update_settings(
     }
     if let Some(v) = patch.onboarding_completed {
         cfg.onboarding_completed = v;
+    }
+    if patch.clear_main_account == Some(true) {
+        cfg.main_account_key = None;
+    } else if let Some(v) = patch.main_account_key {
+        cfg.main_account_key = Some(v);
+    }
+    if let Some(v) = patch.backup_scope {
+        cfg.backup_scope = v;
+    }
+    if let Some(v) = patch.auto_install_addon {
+        cfg.auto_install_addon = v;
     }
     if let Some(v) = patch.active_cloud_provider {
         cfg.active_cloud_provider = v;
@@ -552,4 +608,94 @@ pub async fn dismiss_popout(app: AppHandle) -> Result<(), String> {
         let _ = win.hide();
     }
     Ok(())
+}
+
+#[tauri::command]
+pub async fn set_main_account(
+    state: State<'_, Arc<AppState>>,
+    key: Option<String>,
+) -> Result<AppConfig, String> {
+    let mut cfg = state.config.lock().await.clone();
+    cfg.main_account_key = key.filter(|k| !k.trim().is_empty());
+    state.save_config(cfg.clone()).await;
+    Ok(cfg)
+}
+
+#[tauri::command]
+pub async fn set_main_character_template(
+    state: State<'_, Arc<AppState>>,
+    flavor: String,
+    account_id: String,
+    realm: String,
+    character_name: String,
+    auto_apply: bool,
+) -> Result<AppConfig, String> {
+    let mut cfg = state.config.lock().await.clone();
+    let acc_key = AppConfig::account_key(&flavor, &account_id);
+    if character_name.trim().is_empty() {
+        cfg.main_character_per_account.remove(&acc_key);
+    } else {
+        cfg.main_character_per_account.insert(
+            acc_key.clone(),
+            MainCharacterRef {
+                realm: realm.clone(),
+                character_name: character_name.clone(),
+                auto_apply_to_new_chars: auto_apply,
+            },
+        );
+        // Seed existing characters as already initialized so we only auto-apply to genuinely NEW characters
+        if let Some(wow_root) = cfg.wow_root.as_deref() {
+            if let Ok(accs) = discover_accounts(wow_root, &flavor, &cfg) {
+                if let Some(acc) = accs.into_iter().find(|a| a.account_id == account_id) {
+                    let entry = cfg.applied_template_characters.entry(acc_key).or_default();
+                    for ch in acc.characters {
+                        let ck = format!("{}::{}", ch.realm, ch.name);
+                        if !entry.contains(&ck) {
+                            entry.push(ck);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    state.save_config(cfg.clone()).await;
+    Ok(cfg)
+}
+
+#[tauri::command]
+pub async fn copy_character_settings_cmd(
+    state: State<'_, Arc<AppState>>,
+    flavor: String,
+    account_id: String,
+    source_realm: String,
+    source_char: String,
+    target_realm: String,
+    target_char: String,
+) -> Result<CharCloneResult, String> {
+    let (mut cfg, _, data_dir) = state.snapshot_context().await;
+    let wow_root = cfg
+        .wow_root
+        .clone()
+        .ok_or_else(|| "WoW installation path is not configured".to_string())?;
+    let res = copy_character_settings(
+        &wow_root,
+        &flavor,
+        &account_id,
+        &source_realm,
+        &source_char,
+        &target_realm,
+        &target_char,
+        &data_dir.join("rollbacks"),
+        &SysinfoProcessChecker,
+    )
+    .map_err(map_err)?;
+
+    let acc_key = AppConfig::account_key(&flavor, &account_id);
+    let ck = format!("{target_realm}::{target_char}");
+    let entry = cfg.applied_template_characters.entry(acc_key).or_default();
+    if !entry.contains(&ck) {
+        entry.push(ck);
+        state.save_config(cfg).await;
+    }
+    Ok(res)
 }

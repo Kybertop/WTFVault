@@ -8,6 +8,8 @@ use tauri::{AppHandle, Emitter, Manager, PhysicalPosition};
 use wtfvault_core::safety::guards::{ProcessChecker, SysinfoProcessChecker};
 use wtfvault_core::safety::restore::RestoreOptions;
 use wtfvault_core::storage::crypto::CryptoConfig;
+use wtfvault_core::config::AppConfig;
+use wtfvault_core::wow::char_clone::copy_character_settings;
 use wtfvault_core::wow::discovery::{discover_accounts, discover_flavors};
 use wtfvault_core::{backup_account, restore_account_from_cloud};
 
@@ -104,6 +106,7 @@ pub fn start_background_daemon(app: AppHandle, state: Arc<AppState>) {
                         }
                     }
                 } else {
+                    auto_apply_main_templates(&app_loop, &state_loop).await;
                     run_auto_sync_cycle(&app_loop, &state_loop).await;
                     ticks_since_sync = 0;
                 }
@@ -240,4 +243,83 @@ pub struct QueuedRestore {
     pub account_id: String,
     pub manifest_path: Option<String>,
     pub options: RestoreOptions,
+}
+
+async fn auto_apply_main_templates(app: &AppHandle, state: &Arc<AppState>) {
+    let checker = SysinfoProcessChecker;
+    if checker.running_wow_process().is_some() {
+        return;
+    }
+    let (mut cfg, _, data_dir) = state.snapshot_context().await;
+    let Some(wow_root) = cfg.wow_root.clone() else {
+        return;
+    };
+    let templates = cfg.main_character_per_account.clone();
+    let mut changed = false;
+
+    for (acc_key, tmpl) in templates {
+        if !tmpl.auto_apply_to_new_chars {
+            continue;
+        }
+        let Some((flavor, account_id)) = acc_key.split_once("::") else {
+            continue;
+        };
+        let Ok(accounts) = discover_accounts(&wow_root, flavor, &cfg) else {
+            continue;
+        };
+        let Some(acc) = accounts.into_iter().find(|a| a.account_id == account_id) else {
+            continue;
+        };
+        for ch in acc.characters {
+            if ch.realm.eq_ignore_ascii_case(&tmpl.realm)
+                && ch.name.eq_ignore_ascii_case(&tmpl.character_name)
+            {
+                continue;
+            }
+            let ck = format!("{}::{}", ch.realm, ch.name);
+            let already = cfg
+                .applied_template_characters
+                .get(&acc_key)
+                .map(|v| v.contains(&ck))
+                .unwrap_or(false);
+            if already {
+                continue;
+            }
+            if let Ok(res) = copy_character_settings(
+                &wow_root,
+                flavor,
+                account_id,
+                &tmpl.realm,
+                &tmpl.character_name,
+                &ch.realm,
+                &ch.name,
+                &data_dir.join("rollbacks"),
+                &checker,
+            ) {
+                cfg.applied_template_characters
+                    .entry(acc_key.clone())
+                    .or_default()
+                    .push(ck);
+                changed = true;
+                show_popout(
+                    app,
+                    PopoutPayload {
+                        severity: "success".into(),
+                        title: "New character template applied".into(),
+                        message: format!(
+                            "Copied {} settings & {} addon profiles to {}.",
+                            res.source,
+                            res.updated_profile_addons.len(),
+                            res.target
+                        ),
+                        account_id: Some(account_id.to_string()),
+                    },
+                );
+            }
+        }
+    }
+
+    if changed {
+        state.save_config(cfg).await;
+    }
 }

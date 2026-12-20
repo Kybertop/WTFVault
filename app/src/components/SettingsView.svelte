@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { AppBootstrapState, CloudProviderKind } from "../lib/types";
+  import type { AppBootstrapState, BackupScope, CloudProviderKind } from "../lib/types";
   import {
     googleDriveLogin,
     googleDriveLogout,
@@ -23,6 +23,14 @@
   } = $props();
 
   let wowRoot = $state("");
+  let autoInstallAddon = $state(true);
+  let backupScope = $state<BackupScope>({
+    addon_settings: true,
+    addons_files: true,
+    wow_settings: true,
+    keybinds_and_macros: true,
+    character_stats_and_data: true,
+  });
   let activeProvider = $state<CloudProviderKind>("mega");
   let megaEmail = $state("");
   let megaPassword = $state("");
@@ -46,6 +54,10 @@
 
   $effect(() => {
     wowRoot = bootstrap.config.wow_root ?? "";
+    autoInstallAddon = bootstrap.config.auto_install_addon ?? true;
+    if (bootstrap.config.backup_scope) {
+      backupScope = { ...bootstrap.config.backup_scope };
+    }
     activeProvider = bootstrap.config.active_cloud_provider ?? "mega";
     clientId = bootstrap.config.google_drive.client_id ?? "";
     clientSecret = bootstrap.config.google_drive.client_secret ?? "";
@@ -113,6 +125,8 @@
     try {
       await updateSettings({
         wow_root: wowRoot.trim() || null,
+        auto_install_addon: autoInstallAddon,
+        backup_scope: backupScope,
         active_cloud_provider: activeProvider,
         addons_sync_mode: addonsMode,
         auto_sync_enabled: autoSync,
@@ -355,6 +369,71 @@
         <div>
           <div class="font-medium text-[#EDEFF5]">Full Binary Mirror</div>
           <div class="text-[11px] text-[#8E95A5]">Upload entire Interface/AddOns tree deduplicated via SHA-256 + Zstd.</div>
+        </div>
+      </label>
+    </div>
+    <label class="flex items-center gap-2 text-[12px] text-[#EDEFF5] cursor-pointer pt-1">
+      <input type="checkbox" bind:checked={autoInstallAddon} class="accent-[#5B8DEF]" />
+      <span>Automatically install or update the WTFVault Companion Addon if missing</span>
+    </label>
+  </section>
+
+  <!-- Backup Scope Checkboxes -->
+  <section class="vault-card rounded-lg p-5 space-y-3">
+    <div class="flex items-center justify-between gap-2">
+      <div>
+        <h2 class="text-[14px] font-semibold text-[#EDEFF5]">Backup Scope (Always Remembered)</h2>
+        <p class="text-[12px] text-[#8E95A5] mt-0.5">Choose exactly what WTFVault includes in every manual and automatic backup.</p>
+      </div>
+      <button
+        onclick={() => {
+          backupScope = {
+            addon_settings: true,
+            addons_files: true,
+            wow_settings: true,
+            keybinds_and_macros: true,
+            character_stats_and_data: true,
+          };
+        }}
+        class="px-2.5 py-1 rounded bg-[#1D212B] hover:bg-[#252A36] border border-white/[0.08] text-[11.5px] text-[#EDEFF5]"
+      >
+        Select All
+      </button>
+    </div>
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-[12.5px]">
+      <label class="p-2.5 rounded-md bg-[#111318] border border-white/[0.06] flex items-start gap-2.5 cursor-pointer">
+        <input type="checkbox" bind:checked={backupScope.addon_settings} class="mt-0.5 accent-[#5B8DEF]" />
+        <div>
+          <div class="font-medium text-[#EDEFF5]">Addon Settings</div>
+          <div class="text-[11px] text-[#8E95A5]">Account &amp; per-character SavedVariables/*.lua profiles.</div>
+        </div>
+      </label>
+      <label class="p-2.5 rounded-md bg-[#111318] border border-white/[0.06] flex items-start gap-2.5 cursor-pointer">
+        <input type="checkbox" bind:checked={backupScope.addons_files} class="mt-0.5 accent-[#5B8DEF]" />
+        <div>
+          <div class="font-medium text-[#EDEFF5]">AddOns &amp; Custom Media</div>
+          <div class="text-[11px] text-[#8E95A5]">Interface/AddOns (Hybrid or Full Mirror), Fonts, Icons, SharedMedia.</div>
+        </div>
+      </label>
+      <label class="p-2.5 rounded-md bg-[#111318] border border-white/[0.06] flex items-start gap-2.5 cursor-pointer">
+        <input type="checkbox" bind:checked={backupScope.wow_settings} class="mt-0.5 accent-[#5B8DEF]" />
+        <div>
+          <div class="font-medium text-[#EDEFF5]">WoW Client Settings</div>
+          <div class="text-[11px] text-[#8E95A5]">Config.wtf, layout-local.txt, chat-cache.txt, edit-mode, AddOns.txt.</div>
+        </div>
+      </label>
+      <label class="p-2.5 rounded-md bg-[#111318] border border-white/[0.06] flex items-start gap-2.5 cursor-pointer">
+        <input type="checkbox" bind:checked={backupScope.keybinds_and_macros} class="mt-0.5 accent-[#5B8DEF]" />
+        <div>
+          <div class="font-medium text-[#EDEFF5]">Keybinds &amp; Macros</div>
+          <div class="text-[11px] text-[#8E95A5]">bindings-cache.wtf and macros-cache.txt (account &amp; character).</div>
+        </div>
+      </label>
+      <label class="p-2.5 rounded-md bg-[#111318] border border-white/[0.06] flex items-start gap-2.5 cursor-pointer md:col-span-2">
+        <input type="checkbox" bind:checked={backupScope.character_stats_and_data} class="mt-0.5 accent-[#5B8DEF]" />
+        <div>
+          <div class="font-medium text-[#EDEFF5]">Character Stats &amp; Metadata</div>
+          <div class="text-[11px] text-[#8E95A5]">Per-character WTF state plus companion addon gold, ilvl, spec, and Edit Mode exports.</div>
         </div>
       </label>
     </div>

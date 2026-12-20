@@ -178,9 +178,10 @@ fn add_file(
 
 fn check_companion_populated(account_dir: &Path) -> bool {
     let db_path = account_dir.join("SavedVariables").join("WTFVault.lua");
-    let Ok(raw) = std::fs::read_to_string(&db_path) else {
+    let Ok(raw_bytes) = std::fs::read(&db_path) else {
         return false;
     };
+    let raw = String::from_utf8_lossy(&raw_bytes);
     let Ok(vars) = parse_saved_variables(&raw) else {
         return false;
     };
@@ -212,9 +213,11 @@ pub fn build_local_snapshot(
     let mut files = BTreeMap::new();
     let mut raw_files = BTreeMap::new();
 
+    let scope = &config.backup_scope;
+
     // 1. Config.wtf
     let config_wtf = flavor_root.join("WTF").join("Config.wtf");
-    if config_wtf.is_file() {
+    if scope.wow_settings && config_wtf.is_file() {
         add_file(
             &flavor_root,
             &config_wtf,
@@ -233,15 +236,43 @@ pub fn build_local_snapshot(
         }
         let rel_to_acc = path.strip_prefix(&account_dir).unwrap_or(path);
         let rel_str = normalize_rel_path(rel_to_acc);
+        let fname_lower = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let is_keybind_or_macro = fname_lower == "bindings-cache.wtf" || fname_lower == "macros-cache.txt";
+        let is_companion_db = fname_lower == "wtfvault.lua";
+
         let kind = if rel_str.starts_with("SavedVariables/") && rel_str.ends_with(".lua") {
+            if !(scope.addon_settings || (is_companion_db && scope.character_stats_and_data)) {
+                continue;
+            }
             saved_vars_count += 1;
             FileKind::AccountSavedVar
         } else if rel_str.contains("/SavedVariables/") && rel_str.ends_with(".lua") {
+            if !(scope.addon_settings || (is_companion_db && scope.character_stats_and_data)) {
+                continue;
+            }
             saved_vars_count += 1;
             FileKind::CharacterSavedVar
         } else if rel_str.matches('/').count() >= 2 {
+            if is_keybind_or_macro {
+                if !scope.keybinds_and_macros {
+                    continue;
+                }
+            } else if !(scope.character_stats_and_data || scope.wow_settings) {
+                continue;
+            }
             FileKind::CharacterWtf
         } else {
+            if is_keybind_or_macro {
+                if !scope.keybinds_and_macros {
+                    continue;
+                }
+            } else if !scope.wow_settings {
+                continue;
+            }
             FileKind::AccountWtf
         };
         add_file(&flavor_root, path, kind, &mut files, &mut raw_files)?;
@@ -250,6 +281,7 @@ pub fn build_local_snapshot(
     // 3. Interface/AddOns (Hybrid or FullMirror) + Custom media
     let addons_scan = scan_addons_dir(&flavor_root);
     let addons_dir = flavor_root.join("Interface").join("AddOns");
+    if scope.addons_files {
     for addon in &addons_scan.addons {
         let include_files = match config.addons_sync_mode {
             AddOnsSyncMode::FullMirror => true,
@@ -284,6 +316,8 @@ pub fn build_local_snapshot(
                 )?;
             }
         }
+    }
+
     }
 
     let total_uncompressed_bytes: u64 = files.values().map(|f| f.uncompressed_bytes).sum();

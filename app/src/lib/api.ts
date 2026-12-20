@@ -7,6 +7,7 @@ import type {
   AppConfig,
   AuthStatus,
   BackupResult,
+  CharCloneResult,
   ClearScope,
   ClearSettingsResult,
   DetectedWowInstallation,
@@ -29,6 +30,17 @@ const DEMO_BOOTSTRAP: AppBootstrapState = {
     onboarding_completed: false,
     active_cloud_provider: "mega",
     local_vault_dir: null,
+    main_account_key: "_retail_::12345678#1",
+    backup_scope: {
+      addon_settings: true,
+      addons_files: true,
+      wow_settings: true,
+      keybinds_and_macros: true,
+      character_stats_and_data: true,
+    },
+    auto_install_addon: true,
+    main_character_per_account: {},
+    applied_template_characters: {},
     addons_sync_mode: "hybrid",
     default_config_restore_mode: "portable_only",
     auto_sync_enabled: true,
@@ -95,6 +107,11 @@ const DEMO_ACCOUNTS: AccountSummary[] = [
         level: 80,
         spec_name: "Retribution",
         faction: "Alliance",
+        money_copper: 1245890000,
+        ilvl_equipped: 638.5,
+        ilvl_overall: 640.0,
+        guild_name: null,
+        zone_name: "Dornogal",
         last_seen_utc: Math.floor(Date.now() / 1000) - 3600,
         saved_vars_count: 14,
         total_bytes: 482_300,
@@ -105,6 +122,7 @@ const DEMO_ACCOUNTS: AccountSummary[] = [
     ],
     total_saved_vars_count: 15,
     total_bytes: 2_322_510,
+    total_money_copper: 1245890000,
     companion_integrity: {
       populated: true,
       addon_version: "0.1.0",
@@ -266,4 +284,42 @@ export async function megaLogout(): Promise<void> {
 
 export async function setActiveCloudProvider(provider: "mega" | "google_drive" | "local"): Promise<AppConfig> {
   return invoke("set_active_cloud_provider", { provider });
+}
+
+export async function setMainAccount(key: string | null): Promise<AppConfig> {
+  return invoke("set_main_account", { key });
+}
+
+export async function setMainCharacterTemplate(
+  flavor: string,
+  accountId: string,
+  realm: string,
+  characterName: string,
+  autoApply: boolean
+): Promise<AppConfig> {
+  return invoke("set_main_character_template", {
+    flavor,
+    accountId,
+    realm,
+    characterName,
+    autoApply,
+  });
+}
+
+export async function copyCharacterSettings(
+  flavor: string,
+  accountId: string,
+  sourceRealm: string,
+  sourceChar: string,
+  targetRealm: string,
+  targetChar: string
+): Promise<CharCloneResult> {
+  return invoke("copy_character_settings_cmd", {
+    flavor,
+    accountId,
+    sourceRealm,
+    sourceChar,
+    targetRealm,
+    targetChar,
+  });
 }

@@ -1,8 +1,10 @@
 pub mod addons;
+pub mod char_clone;
 pub mod config_wtf;
 pub mod discovery;
 
 pub use addons::{scan_addons_dir, AddOnClassification, AddOnInfo, AddOnsScanResult};
+pub use char_clone::{clone_profile_keys_in_lua, copy_character_settings, CharCloneResult};
 pub use config_wtf::{
     is_hardware_cvar, merge_portable_config_wtf, parse_config_wtf, serialize_config_wtf,
     set_sync_cvars_disabled, split_config_wtf, ConfigWtfData, SplitConfigWtf,

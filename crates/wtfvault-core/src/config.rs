@@ -4,6 +4,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CloudProviderKind {
@@ -44,6 +48,40 @@ impl Default for ConfigWtfRestoreMode {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackupScope {
+    #[serde(default = "default_true")]
+    pub addon_settings: bool,
+    #[serde(default = "default_true")]
+    pub addons_files: bool,
+    #[serde(default = "default_true")]
+    pub wow_settings: bool,
+    #[serde(default = "default_true")]
+    pub keybinds_and_macros: bool,
+    #[serde(default = "default_true")]
+    pub character_stats_and_data: bool,
+}
+
+impl Default for BackupScope {
+    fn default() -> Self {
+        Self {
+            addon_settings: true,
+            addons_files: true,
+            wow_settings: true,
+            keybinds_and_macros: true,
+            character_stats_and_data: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MainCharacterRef {
+    pub realm: String,
+    pub character_name: String,
+    #[serde(default = "default_true")]
+    pub auto_apply_to_new_chars: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GoogleDriveSettings {
     pub client_id: String,
@@ -76,6 +114,16 @@ pub struct AppConfig {
     pub active_cloud_provider: CloudProviderKind,
     #[serde(default)]
     pub local_vault_dir: Option<PathBuf>,
+    #[serde(default)]
+    pub main_account_key: Option<String>,
+    #[serde(default)]
+    pub backup_scope: BackupScope,
+    #[serde(default = "default_true")]
+    pub auto_install_addon: bool,
+    #[serde(default)]
+    pub main_character_per_account: BTreeMap<String, MainCharacterRef>,
+    #[serde(default)]
+    pub applied_template_characters: BTreeMap<String, Vec<String>>,
     pub addons_sync_mode: AddOnsSyncMode,
     pub default_config_restore_mode: ConfigWtfRestoreMode,
     pub auto_sync_enabled: bool,
@@ -101,6 +149,11 @@ impl Default for AppConfig {
             onboarding_completed: false,
             active_cloud_provider: CloudProviderKind::Mega,
             local_vault_dir: None,
+            main_account_key: None,
+            backup_scope: BackupScope::default(),
+            auto_install_addon: true,
+            main_character_per_account: BTreeMap::new(),
+            applied_template_characters: BTreeMap::new(),
             addons_sync_mode: AddOnsSyncMode::Hybrid,
             default_config_restore_mode: ConfigWtfRestoreMode::PortableOnly,
             auto_sync_enabled: true,
@@ -176,20 +229,42 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
-    fn onboarding_and_cloud_provider_persist() {
+    fn onboarding_cloud_scope_and_main_account_persist() {
         let dir = tempdir().unwrap();
         let path = dir.path().join("config.json");
         let mut cfg = AppConfig::load_or_default(&path).unwrap();
         assert!(!cfg.onboarding_completed);
         assert_eq!(cfg.active_cloud_provider, CloudProviderKind::Mega);
+        assert!(cfg.auto_install_addon);
+        assert_eq!(cfg.backup_scope, BackupScope::default());
+
         cfg.onboarding_completed = true;
         cfg.active_cloud_provider = CloudProviderKind::Local;
-        cfg.local_vault_dir = Some(dir.path().join("vault"));
+        cfg.main_account_key = Some("_retail_::123#1".into());
+        cfg.backup_scope.addons_files = false;
+        cfg.backup_scope.keybinds_and_macros = false;
+        cfg.main_character_per_account.insert(
+            "_retail_::123#1".into(),
+            MainCharacterRef {
+                realm: "Silvermoon".into(),
+                character_name: "Kayle".into(),
+                auto_apply_to_new_chars: true,
+            },
+        );
         cfg.save(&path).unwrap();
 
         let reloaded = AppConfig::load_or_default(&path).unwrap();
         assert!(reloaded.onboarding_completed);
-        assert_eq!(reloaded.active_cloud_provider, CloudProviderKind::Local);
-        assert_eq!(reloaded.local_vault_dir, Some(dir.path().join("vault")));
+        assert_eq!(reloaded.main_account_key.as_deref(), Some("_retail_::123#1"));
+        assert!(!reloaded.backup_scope.addons_files);
+        assert!(!reloaded.backup_scope.keybinds_and_macros);
+        assert!(reloaded.backup_scope.addon_settings);
+        assert_eq!(
+            reloaded
+                .main_character_per_account
+                .get("_retail_::123#1")
+                .map(|m| m.character_name.as_str()),
+            Some("Kayle")
+        );
     }
 }

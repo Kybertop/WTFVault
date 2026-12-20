@@ -1,8 +1,8 @@
 ## Interface: 120107
-## Title: WTFVault
-## Notes: Companion metadata, layout export, and sync integrity helper for the WTFVault desktop app.
+## Title: WTFVault Companion
+## Notes: Lightweight companion addon for WTFVault desktop sync, character gold/ilvl stats, and main template auto-apply.
 ## Author: Kybertop
-## Version: 0.1.0
+## Version: 0.2.0
 ## SavedVariables: WTFVaultDB
 ## SavedVariablesPerCharacter: WTFVaultCharDB
 

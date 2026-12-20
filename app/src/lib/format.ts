@@ -49,3 +49,17 @@ export function classColor(classFile: string | null | undefined): string {
   if (!classFile) return "#5B8DEF";
   return CLASS_COLORS[classFile.toUpperCase()] ?? "#5B8DEF";
 }
+
+export function formatGold(copper: number | null | undefined): string {
+  if (copper == null || Number.isNaN(copper)) return "--";
+  const totalCopper = Math.max(0, Math.floor(copper));
+  const gold = Math.floor(totalCopper / 10000);
+  const silver = Math.floor((totalCopper % 10000) / 100);
+  if (gold >= 100) {
+    return gold.toLocaleString("en-US") + "g";
+  }
+  if (gold > 0) {
+    return silver > 0 ? gold + "g " + silver + "s" : gold + "g";
+  }
+  return silver + "s";
+}

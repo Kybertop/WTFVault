@@ -3,6 +3,28 @@ export type AddOnsSyncMode = "hybrid" | "full_mirror";
 export type ConfigWtfRestoreMode = "portable_only" | "full_exact";
 export type SyncState = "no_cloud_snapshot" | "in_sync" | "local_ahead" | "cloud_ahead" | "conflict";
 
+export interface BackupScope {
+  addon_settings: boolean;
+  addons_files: boolean;
+  wow_settings: boolean;
+  keybinds_and_macros: boolean;
+  character_stats_and_data: boolean;
+}
+
+export interface MainCharacterRef {
+  realm: string;
+  character_name: string;
+  auto_apply_to_new_chars: boolean;
+}
+
+export interface CharCloneResult {
+  source: string;
+  target: string;
+  copied_files: number;
+  updated_profile_addons: string[];
+  rollback_dir: string;
+}
+
 export interface GoogleDriveSettings {
   client_id: string;
   client_secret: string | null;
@@ -16,6 +38,11 @@ export interface AppConfig {
   onboarding_completed: boolean;
   active_cloud_provider: CloudProviderKind;
   local_vault_dir: string | null;
+  main_account_key: string | null;
+  backup_scope: BackupScope;
+  auto_install_addon: boolean;
+  main_character_per_account: Record<string, MainCharacterRef>;
+  applied_template_characters: Record<string, string[]>;
   addons_sync_mode: AddOnsSyncMode;
   default_config_restore_mode: ConfigWtfRestoreMode;
   auto_sync_enabled: boolean;
@@ -90,6 +117,11 @@ export interface CharacterSummary {
   level: number | null;
   spec_name: string | null;
   faction: string | null;
+  money_copper: number | null;
+  ilvl_equipped: number | null;
+  ilvl_overall: number | null;
+  guild_name: string | null;
+  zone_name: string | null;
   last_seen_utc: number | null;
   saved_vars_count: number;
   total_bytes: number;
@@ -104,6 +136,7 @@ export interface AccountSummary {
   account_saved_vars: SavedVarFileInfo[];
   total_saved_vars_count: number;
   total_bytes: number;
+  total_money_copper: number;
   companion_integrity: CompanionIntegrity | null;
 }
 
