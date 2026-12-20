@@ -94,6 +94,7 @@ pub fn run() {
             commands::set_main_account,
             commands::set_main_character_template,
             commands::copy_character_settings_cmd,
+            commands::delete_ghost_characters_cmd,
             commands::mega_login,
             commands::mega_logout,
             commands::discover_all_accounts,

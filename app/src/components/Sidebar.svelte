@@ -1,13 +1,14 @@
 <script lang="ts">
-  import type { AccountSummary, AuthStatus, CloudProviderKind, StorageQuota } from "../lib/types";
+  import type { AccountSummary, AccountSyncState, AuthStatus, CloudProviderKind, StorageQuota } from "../lib/types";
   import { formatBytes } from "../lib/format";
 
-  export type NavView = "overview" | "tree" | "rollbacks" | "settings";
+  export type NavView = "overview" | "addons" | "tree" | "rollbacks" | "settings";
 
   let {
     accounts = [],
     selectedKey = null,
     mainAccountKey = null,
+    syncStates = {},
     activeView = "overview",
     activeProvider = "mega",
     cloudAuth,
@@ -20,6 +21,7 @@
     accounts: AccountSummary[];
     selectedKey: string | null;
     mainAccountKey?: string | null;
+    syncStates?: Record<string, AccountSyncState>;
     activeView: NavView;
     activeProvider?: CloudProviderKind;
     cloudAuth: AuthStatus;
@@ -183,7 +185,11 @@
               </div>
               <div class="mt-1.5 flex items-center justify-between text-[10.5px] text-[#5A6170] tabular-nums">
                 <span>{acc.characters.length} chars</span>
-                <span>{formatBytes(acc.total_bytes)}</span>
+                {#if syncStates[key]}
+                  <span class="text-[#34C77B]">Synced</span>
+                {:else}
+                  <span>{formatBytes(acc.total_bytes)}</span>
+                {/if}
               </div>
             </div>
           {/each}

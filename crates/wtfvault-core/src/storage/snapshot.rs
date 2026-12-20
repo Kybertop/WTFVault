@@ -1,6 +1,7 @@
 use crate::config::{AddOnsSyncMode, AppConfig};
 use crate::error::{Result, VaultError};
 use crate::lua_parser::parser::{parse_saved_variables, LuaValue};
+use crate::storage::bundle::BundleChunk;
 use crate::storage::crypto::{
     compress_zstd, decompress_zstd, decrypt_bytes, encrypt_bytes, sha256_hex, CryptoConfig,
 };
@@ -48,6 +49,8 @@ pub struct SnapshotManifest {
     pub companion_populated: bool,
     pub files: BTreeMap<String, ManifestFileEntry>,
     pub addons_manifest: Vec<AddOnInfo>,
+    #[serde(default)]
+    pub chunks: Vec<BundleChunk>,
     pub manifest_hash: String,
 }
 
@@ -337,6 +340,7 @@ pub fn build_local_snapshot(
         companion_populated,
         files,
         addons_manifest: addons_scan.addons,
+        chunks: Vec::new(),
         manifest_hash: String::new(),
     };
     manifest.manifest_hash = manifest.compute_content_hash();

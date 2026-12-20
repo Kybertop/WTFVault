@@ -8,6 +8,7 @@
     RestoreOptions,
     RollbackReceipt,
     SyncDiff,
+    SyncProgress,
   } from "./lib/types";
   import {
     compareWithCloud,
@@ -25,6 +26,7 @@
   import Titlebar from "./components/Titlebar.svelte";
   import Sidebar, { type NavView } from "./components/Sidebar.svelte";
   import AccountOverview from "./components/AccountOverview.svelte";
+  import AddonsView from "./components/AddonsView.svelte";
   import SettingsTreeBrowser from "./components/SettingsTreeBrowser.svelte";
   import SyncModal from "./components/SyncModal.svelte";
   import RollbacksView from "./components/RollbacksView.svelte";
@@ -47,6 +49,7 @@
   let busy = $state(false);
   let banner = $state<{ tone: "emerald" | "crimson"; text: string } | null>(null);
   let showWizard = $state(false);
+  let syncProgress = $state<SyncProgress | null>(null);
 
   let selectedAccount = $derived(
     accounts.find((a) => a.flavor + "::" + a.account_id === selectedKey) ?? null
@@ -218,6 +221,7 @@
         {accounts}
         {selectedKey}
         mainAccountKey={bootstrap.config.main_account_key}
+        syncStates={bootstrap.config.account_sync_states}
         {activeView}
         cloudAuth={bootstrap.cloud_auth}
         cloudQuota={bootstrap.cloud_quota}
@@ -249,11 +253,21 @@
               wowRunning={Boolean(bootstrap.running_wow_process)}
               {busy}
               isMainAccount={selectedKey === bootstrap.config.main_account_key}
+              syncState={selectedKey ? (bootstrap.config.account_sync_states[selectedKey] ?? null) : null}
               mainCharTemplate={selectedKey ? (bootstrap.config.main_character_per_account[selectedKey] ?? null) : null}
               onToggleMainAccount={() => handleSetMainAccount(selectedKey === bootstrap?.config.main_account_key ? null : selectedKey)}
               onRefresh={refreshAll}
               onBackupNow={() => handleBackupNow(false)}
               onOpenCompare={handleOpenCompare}
+              onOpenTreeFile={(rel) => {
+                initialTreeRelPath = rel;
+                activeView = "tree";
+              }}
+            />
+          {:else if activeView === "addons"}
+            <AddonsView
+              account={selectedAccount}
+              {addonsScan}
               onOpenTreeFile={(rel) => {
                 initialTreeRelPath = rel;
                 activeView = "tree";
@@ -277,6 +291,45 @@
             <SettingsView {bootstrap} onRefresh={refreshAll} onOpenWizard={() => (showWizard = true)} />
           {/if}
         </div>
+
+        {#if syncProgress}
+          <div class="px-5 py-2.5 border-t border-white/[0.06] bg-[#111318] flex items-center gap-4 text-[12px]">
+            <div class="flex-1 min-w-0 space-y-1">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-[#EDEFF5] truncate">{syncProgress.message}</span>
+                <div class="flex items-center gap-3 text-[11px] font-mono-code text-[#8E95A5] tabular-nums shrink-0">
+                  {#if syncProgress.speed_bytes_per_sec > 0}
+                    <span>{(syncProgress.speed_bytes_per_sec / (1024 * 1024)).toFixed(1)} MB/s</span>
+                  {/if}
+                  {#if syncProgress.eta_seconds !== null && syncProgress.phase !== "done"}
+                    <span>ETA ~{syncProgress.eta_seconds}s</span>
+                  {/if}
+                  <span class="{syncProgress.phase === 'error' ? 'text-[#E55353]' : syncProgress.phase === 'done' ? 'text-[#34C77B]' : 'text-[#5B8DEF]'} font-semibold">
+                    {Math.round(syncProgress.percent)}%
+                  </span>
+                </div>
+              </div>
+              <div class="h-1.5 w-full rounded-full bg-white/[0.06] overflow-hidden">
+                <div
+                  class="h-full rounded-full transition-all duration-200 {syncProgress.phase === 'error'
+                    ? 'bg-[#E55353]'
+                    : syncProgress.phase === 'done'
+                      ? 'bg-[#34C77B]'
+                      : 'bg-[#5B8DEF]'}"
+                  style="width: {Math.min(100, Math.max(0, syncProgress.percent))}%"
+                ></div>
+              </div>
+            </div>
+            {#if syncProgress.phase === "done" || syncProgress.phase === "error"}
+              <button
+                onclick={() => (syncProgress = null)}
+                class="text-[11px] font-mono-code text-[#8E95A5] hover:text-[#EDEFF5]"
+              >
+                Dismiss
+              </button>
+            {/if}
+          </div>
+        {/if}
       </main>
     </div>
 

@@ -3,7 +3,7 @@ use crate::AppState;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Arc;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 use wtfvault_core::cloud::{AuthStatus, CloudProvider, GoogleDriveProvider, StorageQuota};
 use wtfvault_core::config::{
@@ -21,13 +21,15 @@ use wtfvault_core::safety::restore::{
 use wtfvault_core::storage::atomic::atomic_write_bytes;
 use wtfvault_core::storage::crypto::CryptoConfig;
 use wtfvault_core::wow::addons::{scan_addons_dir, AddOnsScanResult};
-use wtfvault_core::wow::char_clone::{copy_character_settings, CharCloneResult};
+use wtfvault_core::storage::bundle::SyncProgress;
+use wtfvault_core::wow::char_clone::{copy_character_settings, delete_ghost_characters, CharCloneResult, GhostCleanupResult};
 use wtfvault_core::wow::discovery::{
     discover_accounts, discover_flavors, discover_wow_installations, AccountSummary,
     DetectedWowInstallation, FlavorInfo,
 };
 use wtfvault_core::{
-    backup_account, compare_account_with_cloud, restore_account_from_cloud, BackupResult,
+    backup_account_with_progress, compare_account_with_cloud, restore_account_from_cloud,
+    BackupResult,
 };
 
 pub const EMBEDDED_ADDON_VERSION: &str = "0.2.0";
@@ -457,12 +459,13 @@ pub async fn compare_with_cloud(
 
 #[tauri::command]
 pub async fn run_backup(
+    app: AppHandle,
     state: State<'_, Arc<AppState>>,
     flavor: String,
     account_id: String,
     force_overwrite: bool,
 ) -> Result<BackupResult, String> {
-    let (mut cfg, pass, _) = state.snapshot_context().await;
+    let (mut cfg, pass, data_dir) = state.snapshot_context().await;
     let wow_root = cfg
         .wow_root
         .clone()
@@ -471,19 +474,48 @@ pub async fn run_backup(
     let crypto = pass
         .map(CryptoConfig::with_passphrase)
         .unwrap_or_else(CryptoConfig::none);
-    let res = backup_account(
+    let app_emit = app.clone();
+    let progress_cb = Arc::new(move |p: SyncProgress| {
+        let _ = app_emit.emit("sync-progress", &p);
+    });
+    let res = backup_account_with_progress(
         provider.as_ref(),
         &wow_root,
         &flavor,
         &account_id,
+        Some(&data_dir),
         &mut cfg,
         &crypto,
         force_overwrite,
+        Some(progress_cb),
     )
-    .await
-    .map_err(map_err)?;
-    state.save_config(cfg).await;
-    Ok(res)
+    .await;
+    match res {
+        Ok(ok) => {
+            state.save_config(cfg).await;
+            Ok(ok)
+        }
+        Err(e) => {
+            let msg = e.to_string();
+            let _ = app.emit(
+                "sync-progress",
+                &SyncProgress {
+                    account_key: AppConfig::account_key(&flavor, &account_id),
+                    operation: "backup".into(),
+                    phase: "error".into(),
+                    percent: 0.0,
+                    completed_bytes: 0,
+                    total_bytes: 0,
+                    completed_items: 0,
+                    total_items: 0,
+                    speed_bytes_per_sec: 0,
+                    eta_seconds: None,
+                    message: msg.clone(),
+                },
+            );
+            Err(msg)
+        }
+    }
 }
 
 #[tauri::command]
@@ -698,4 +730,34 @@ pub async fn copy_character_settings_cmd(
         state.save_config(cfg).await;
     }
     Ok(res)
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct GhostCharTarget {
+    pub realm: String,
+    pub name: String,
+}
+
+#[tauri::command]
+pub async fn delete_ghost_characters_cmd(
+    state: State<'_, Arc<AppState>>,
+    flavor: String,
+    account_id: String,
+    targets: Vec<GhostCharTarget>,
+) -> Result<GhostCleanupResult, String> {
+    let (cfg, _, data_dir) = state.snapshot_context().await;
+    let wow_root = cfg
+        .wow_root
+        .clone()
+        .ok_or_else(|| "WoW installation path is not configured".to_string())?;
+    let pairs: Vec<(String, String)> = targets.into_iter().map(|t| (t.realm, t.name)).collect();
+    delete_ghost_characters(
+        &wow_root,
+        &flavor,
+        &account_id,
+        &pairs,
+        &data_dir.join("rollbacks"),
+        &SysinfoProcessChecker,
+    )
+    .map_err(map_err)
 }

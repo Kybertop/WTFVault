@@ -7,19 +7,23 @@ pub mod storage;
 pub mod wow;
 
 use crate::cloud::CloudProvider;
-use crate::config::AppConfig;
+use crate::config::{AccountSyncState, AppConfig};
 use crate::error::{Result, VaultError};
 use crate::safety::conflict::{compute_sync_diff, SyncDiff, SyncState};
 use crate::safety::guards::{evaluate_empty_account_guard, ProcessChecker};
 use crate::safety::restore::{restore_snapshot, RestoreOptions, RollbackReceipt};
+use crate::storage::bundle::{
+    checkpoint_path, load_checkpoint, pack_bundle_chunks, remove_checkpoint, save_checkpoint,
+    PendingSyncCheckpoint, ProgressCallback, SyncProgress, CHUNK_SIZE,
+};
 use crate::storage::crypto::{compress_zstd, decompress_zstd, CryptoConfig};
 use crate::storage::snapshot::{
-    build_local_snapshot, encode_blob, AccountIndexEntry, CloudIndex, SnapshotHistoryEntry,
-    SnapshotManifest,
+    build_local_snapshot, AccountIndexEntry, CloudIndex, SnapshotHistoryEntry, SnapshotManifest,
 };
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+use std::time::Instant;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BackupResult {
@@ -29,6 +33,12 @@ pub struct BackupResult {
     pub deduplicated_blobs: usize,
     pub total_files: usize,
     pub total_uncompressed_bytes: u64,
+}
+
+fn emit_progress(cb: &Option<ProgressCallback>, p: SyncProgress) {
+    if let Some(f) = cb {
+        f(p);
+    }
 }
 
 pub async fn fetch_cloud_manifest(
@@ -75,21 +85,101 @@ pub async fn backup_account(
     crypto: &CryptoConfig,
     force_overwrite: bool,
 ) -> Result<BackupResult> {
+    backup_account_with_progress(
+        provider,
+        wow_root,
+        flavor,
+        account_id,
+        None,
+        config,
+        crypto,
+        force_overwrite,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn backup_account_with_progress(
+    provider: &dyn CloudProvider,
+    wow_root: &Path,
+    flavor: &str,
+    account_id: &str,
+    checkpoint_dir: Option<&Path>,
+    config: &mut AppConfig,
+    crypto: &CryptoConfig,
+    force_overwrite: bool,
+    progress: Option<ProgressCallback>,
+) -> Result<BackupResult> {
+    let key = AppConfig::account_key(flavor, account_id);
     let encrypted = config.e2ee_enabled && crypto.is_enabled();
-    let built = build_local_snapshot(wow_root, flavor, account_id, config, encrypted)?;
+
+    emit_progress(
+        &progress,
+        SyncProgress {
+            account_key: key.clone(),
+            operation: "backup".into(),
+            phase: "scanning".into(),
+            percent: 5.0,
+            completed_bytes: 0,
+            total_bytes: 0,
+            completed_items: 0,
+            total_items: 0,
+            speed_bytes_per_sec: 0,
+            eta_seconds: None,
+            message: "Scanning WTF & AddOns files...".into(),
+        },
+    );
+
+    let mut built = build_local_snapshot(wow_root, flavor, account_id, config, encrypted)?;
     let mut index = provider
         .get_index()
         .await?
         .unwrap_or_else(CloudIndex::new);
-    let key = AppConfig::account_key(flavor, account_id);
 
     if let Some(cloud_entry) = index.accounts.get(&key) {
+        if !force_overwrite && cloud_entry.latest_manifest_hash == built.manifest.manifest_hash {
+            config.set_base_manifest_hash(flavor, account_id, built.manifest.manifest_hash.clone());
+            config.account_sync_states.insert(
+                key.clone(),
+                AccountSyncState {
+                    last_synced_utc: Utc::now(),
+                    last_snapshot_id: cloud_entry.latest_manifest_path.clone(),
+                    last_snapshot_hash: built.manifest.manifest_hash.clone(),
+                    last_total_bytes: built.manifest.total_uncompressed_bytes,
+                    last_file_count: built.manifest.files.len(),
+                    provider: provider.display_name().to_string(),
+                },
+            );
+            emit_progress(
+                &progress,
+                SyncProgress {
+                    account_key: key,
+                    operation: "backup".into(),
+                    phase: "done".into(),
+                    percent: 100.0,
+                    completed_bytes: 0,
+                    total_bytes: 0,
+                    completed_items: 0,
+                    total_items: 0,
+                    speed_bytes_per_sec: 0,
+                    eta_seconds: Some(0),
+                    message: "Already up to date (0 bytes uploaded).".into(),
+                },
+            );
+            return Ok(BackupResult {
+                manifest_path: cloud_entry.latest_manifest_path.clone(),
+                manifest_hash: built.manifest.manifest_hash,
+                uploaded_blobs: 0,
+                deduplicated_blobs: 1,
+                total_files: built.manifest.files.len(),
+                total_uncompressed_bytes: built.manifest.total_uncompressed_bytes,
+            });
+        }
         if !force_overwrite {
-            // Guard 1: Empty / Fresh Account Guard
             if let Some(alert) = evaluate_empty_account_guard(&built.manifest, cloud_entry) {
                 return Err(VaultError::EmptyAccountGuard(alert.reasons.join(" ")));
             }
-            // Guard 4: 3-Way Conflict Check
             let diff = compute_sync_diff(
                 &built.manifest,
                 Some(cloud_entry),
@@ -105,22 +195,134 @@ pub async fn backup_account(
         }
     }
 
+    emit_progress(
+        &progress,
+        SyncProgress {
+            account_key: key.clone(),
+            operation: "backup".into(),
+            phase: "packing".into(),
+            percent: 15.0,
+            completed_bytes: 0,
+            total_bytes: built.manifest.total_uncompressed_bytes,
+            completed_items: 0,
+            total_items: built.manifest.files.len(),
+            speed_bytes_per_sec: 0,
+            eta_seconds: None,
+            message: format!(
+                "Packing {} files into compressed bundle...",
+                built.manifest.files.len()
+            ),
+        },
+    );
+
+    let (chunks_meta, chunks_data) = pack_bundle_chunks(&built.raw_files, crypto, CHUNK_SIZE)?;
+    let total_chunks = chunks_meta.len();
+    let total_upload_bytes: u64 = chunks_meta.iter().map(|c| c.size_bytes).sum();
+
+    let cp_path = checkpoint_dir.map(|d| checkpoint_path(d, flavor, account_id));
+    let mut cp = cp_path
+        .as_deref()
+        .and_then(load_checkpoint)
+        .filter(|c| c.snapshot_hash == built.manifest.manifest_hash)
+        .unwrap_or_else(|| PendingSyncCheckpoint {
+            snapshot_hash: built.manifest.manifest_hash.clone(),
+            chunk_hashes: chunks_meta.iter().map(|c| c.sha256.clone()).collect(),
+            uploaded_indices: Vec::new(),
+        });
+    if let Some(p) = cp_path.as_deref() {
+        let _ = save_checkpoint(p, &cp);
+    }
+
     let mut uploaded_blobs = 0usize;
     let mut deduplicated_blobs = 0usize;
+    let mut completed_bytes = 0u64;
+    let start_instant = Instant::now();
+    let mut freshly_uploaded_bytes = 0u64;
 
-    for (rel_path, entry) in &built.manifest.files {
-        if provider.has_blob(&entry.sha256).await? {
+    for (idx, chunk) in chunks_meta.iter().enumerate() {
+        let already_in_cp = cp.uploaded_indices.contains(&idx);
+        let exists_remote = provider.has_blob(&chunk.sha256).await?;
+        if already_in_cp && exists_remote || exists_remote {
             deduplicated_blobs += 1;
+            completed_bytes += chunk.size_bytes;
+            if !cp.uploaded_indices.contains(&idx) {
+                cp.uploaded_indices.push(idx);
+                if let Some(p) = cp_path.as_deref() {
+                    let _ = save_checkpoint(p, &cp);
+                }
+            }
+            let pct = 20.0 + (completed_bytes as f32 / total_upload_bytes.max(1) as f32) * 72.0;
+            emit_progress(
+                &progress,
+                SyncProgress {
+                    account_key: key.clone(),
+                    operation: "backup".into(),
+                    phase: "uploading".into(),
+                    percent: pct.min(92.0),
+                    completed_bytes,
+                    total_bytes: total_upload_bytes,
+                    completed_items: idx + 1,
+                    total_items: total_chunks,
+                    speed_bytes_per_sec: 0,
+                    eta_seconds: None,
+                    message: format!("Resuming: chunk {}/{} already on cloud.", idx + 1, total_chunks),
+                },
+            );
             continue;
         }
-        let raw = built
-            .raw_files
-            .get(rel_path)
-            .ok_or_else(|| VaultError::Cloud(format!("Missing raw buffer for {rel_path}")))?;
-        let encoded = encode_blob(raw, crypto)?;
-        provider.upload_blob(&entry.sha256, &encoded).await?;
+
+        let pct_before = 20.0 + (completed_bytes as f32 / total_upload_bytes.max(1) as f32) * 72.0;
+        emit_progress(
+            &progress,
+            SyncProgress {
+                account_key: key.clone(),
+                operation: "backup".into(),
+                phase: "uploading".into(),
+                percent: pct_before.min(91.0),
+                completed_bytes,
+                total_bytes: total_upload_bytes,
+                completed_items: idx,
+                total_items: total_chunks,
+                speed_bytes_per_sec: 0,
+                eta_seconds: None,
+                message: format!("Uploading bundle chunk {}/{}...", idx + 1, total_chunks),
+            },
+        );
+
+        provider.upload_blob(&chunk.sha256, &chunks_data[idx]).await?;
         uploaded_blobs += 1;
+        completed_bytes += chunk.size_bytes;
+        freshly_uploaded_bytes += chunk.size_bytes;
+        cp.uploaded_indices.push(idx);
+        if let Some(p) = cp_path.as_deref() {
+            let _ = save_checkpoint(p, &cp);
+        }
+
+        let elapsed = start_instant.elapsed().as_secs_f64().max(0.05);
+        let speed = (freshly_uploaded_bytes as f64 / elapsed) as u64;
+        let remaining = total_upload_bytes.saturating_sub(completed_bytes);
+        let eta = if speed > 0 { Some(remaining / speed) } else { None };
+        let pct = 20.0 + (completed_bytes as f32 / total_upload_bytes.max(1) as f32) * 72.0;
+
+        emit_progress(
+            &progress,
+            SyncProgress {
+                account_key: key.clone(),
+                operation: "backup".into(),
+                phase: "uploading".into(),
+                percent: pct.min(92.0),
+                completed_bytes,
+                total_bytes: total_upload_bytes,
+                completed_items: idx + 1,
+                total_items: total_chunks,
+                speed_bytes_per_sec: speed,
+                eta_seconds: eta,
+                message: format!("Uploaded bundle chunk {}/{}.", idx + 1, total_chunks),
+            },
+        );
     }
+
+    built.manifest.chunks = chunks_meta;
 
     let ts = Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
     let manifest_path = format!("snapshots/{flavor}/{account_id}/{ts}.manifest.json.zst");
@@ -155,7 +357,7 @@ pub async fn backup_account(
 
     index.updated_utc = Utc::now();
     index.accounts.insert(
-        key,
+        key.clone(),
         AccountIndexEntry {
             flavor: flavor.to_string(),
             account_id: account_id.to_string(),
@@ -174,6 +376,42 @@ pub async fn backup_account(
     );
     provider.put_index(&index).await?;
     config.set_base_manifest_hash(flavor, account_id, built.manifest.manifest_hash.clone());
+    config.account_sync_states.insert(
+        key.clone(),
+        AccountSyncState {
+            last_synced_utc: Utc::now(),
+            last_snapshot_id: ts,
+            last_snapshot_hash: built.manifest.manifest_hash.clone(),
+            last_total_bytes: built.manifest.total_uncompressed_bytes,
+            last_file_count: built.manifest.files.len(),
+            provider: provider.display_name().to_string(),
+        },
+    );
+
+    if let Some(p) = cp_path.as_deref() {
+        remove_checkpoint(p);
+    }
+
+    emit_progress(
+        &progress,
+        SyncProgress {
+            account_key: key,
+            operation: "backup".into(),
+            phase: "done".into(),
+            percent: 100.0,
+            completed_bytes: total_upload_bytes,
+            total_bytes: total_upload_bytes,
+            completed_items: total_chunks,
+            total_items: total_chunks,
+            speed_bytes_per_sec: 0,
+            eta_seconds: Some(0),
+            message: format!(
+                "Backup complete ({} files packed into {} chunk(s)).",
+                built.manifest.files.len(),
+                total_chunks
+            ),
+        },
+    );
 
     Ok(BackupResult {
         manifest_path,
@@ -225,7 +463,6 @@ pub async fn restore_account_from_cloud(
         options,
     )
     .await?;
-
     config.set_base_manifest_hash(flavor, account_id, manifest.manifest_hash);
     Ok(receipt)
 }

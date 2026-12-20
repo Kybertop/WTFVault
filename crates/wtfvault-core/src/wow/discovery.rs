@@ -65,6 +65,10 @@ pub struct CharacterSummary {
     pub last_seen_utc: Option<i64>,
     pub saved_vars_count: usize,
     pub total_bytes: u64,
+    pub folder_bytes: u64,
+    pub last_modified_utc: Option<DateTime<Utc>>,
+    pub seen_by_addon: bool,
+    pub days_inactive: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -424,6 +428,26 @@ fn scan_saved_vars_dir(sv_dir: &Path, rel_prefix: &str) -> Vec<SavedVarFileInfo>
     files
 }
 
+
+fn scan_char_folder_activity(char_path: &Path) -> (u64, Option<DateTime<Utc>>) {
+    let mut total = 0u64;
+    let mut newest: Option<DateTime<Utc>> = None;
+    for entry in walkdir::WalkDir::new(char_path).into_iter().filter_map(|e| e.ok()) {
+        if entry.path().is_file() {
+            if let Ok(m) = entry.metadata() {
+                total += m.len();
+                if let Ok(mt) = m.modified() {
+                    let dt = DateTime::<Utc>::from(mt);
+                    if newest.map(|n| dt > n).unwrap_or(true) {
+                        newest = Some(dt);
+                    }
+                }
+            }
+        }
+    }
+    (total, newest)
+}
+
 pub fn discover_accounts(
     wow_root: &Path,
     flavor: &str,
@@ -482,7 +506,13 @@ pub fn discover_accounts(
 
                         let lookup =
                             format!("{}::{}", realm_name.to_lowercase(), char_name.to_lowercase());
+                        let seen_by_addon = char_meta.contains_key(&lookup);
                         let meta = char_meta.get(&lookup).cloned().unwrap_or_default();
+                        let (folder_bytes, last_modified_utc) = scan_char_folder_activity(&char_path);
+                        let days_inactive = last_modified_utc.map(|dt| {
+                            let secs = (Utc::now() - dt).num_seconds().max(0) as u64;
+                            secs / 86_400
+                        });
 
                         characters.push(CharacterSummary {
                             name: char_name,
@@ -499,6 +529,10 @@ pub fn discover_accounts(
                             last_seen_utc: meta.last_seen_utc,
                             saved_vars_count: char_sv.len(),
                             total_bytes: char_bytes,
+                            folder_bytes,
+                            last_modified_utc,
+                            seen_by_addon,
+                            days_inactive,
                         });
                     }
                 }

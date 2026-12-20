@@ -1,11 +1,16 @@
 <script lang="ts">
   import type {
     AccountSummary,
+    AccountSyncState,
     AddOnsScanResult,
     CharacterSummary,
     MainCharacterRef,
   } from "../lib/types";
-  import { copyCharacterSettings, setMainCharacterTemplate } from "../lib/api";
+  import {
+    copyCharacterSettings,
+    deleteGhostCharacters,
+    setMainCharacterTemplate,
+  } from "../lib/api";
   import { classColor, formatBytes, formatGold } from "../lib/format";
 
   let {
@@ -15,6 +20,7 @@
     busy = false,
     isMainAccount = false,
     mainCharTemplate = null,
+    syncState = null,
     onToggleMainAccount,
     onRefresh,
     onBackupNow,
@@ -27,6 +33,7 @@
     busy: boolean;
     isMainAccount?: boolean;
     mainCharTemplate?: MainCharacterRef | null;
+    syncState?: AccountSyncState | null;
     onToggleMainAccount?: () => void;
     onRefresh?: () => Promise<void>;
     onBackupNow: () => void;
@@ -34,13 +41,17 @@
     onOpenTreeFile: (relPath: string) => void;
   } = $props();
 
-  type CharSortKey = "realm" | "name" | "level" | "ilvl" | "gold" | "class" | "faction";
+  type CharSortKey = "realm" | "name" | "level" | "ilvl" | "gold" | "class" | "faction" | "inactive";
+  type GhostMode = "all" | "active" | "stale";
 
+  let charQuery = $state("");
   let sortBy = $state<CharSortKey>("realm");
   let groupByRealm = $state(true);
   let realmFilter = $state<string>("all");
-  let addonQuery = $state("");
-  let addonFilter = $state<"all" | "public" | "custom">("all");
+  let ghostMode = $state<GhostMode>("all");
+  let staleThresholdDays = $state<number>(180);
+  let selectedGhosts = $state<Record<string, boolean>>({});
+  let showDeleteConfirm = $state(false);
 
   // Copy Character Settings Modal state
   let showCopyModal = $state(false);
@@ -53,6 +64,15 @@
     account ? [...new Set(account.characters.map((c) => c.realm))].sort((a, b) => a.localeCompare(b)) : []
   );
 
+  function charKey(c: CharacterSummary): string {
+    return c.realm + "::" + c.name;
+  }
+
+  function isStaleChar(c: CharacterSummary): boolean {
+    if (c.seen_by_addon) return false;
+    return (c.days_inactive ?? 9999) >= staleThresholdDays;
+  }
+
   function sortChars(list: CharacterSummary[]): CharacterSummary[] {
     return [...list].sort((a, b) => {
       if (sortBy === "realm") return a.realm.localeCompare(b.realm) || a.name.localeCompare(b.name);
@@ -61,6 +81,7 @@
       if (sortBy === "ilvl") return (b.ilvl_equipped ?? 0) - (a.ilvl_equipped ?? 0) || a.name.localeCompare(b.name);
       if (sortBy === "gold") return (b.money_copper ?? 0) - (a.money_copper ?? 0) || a.name.localeCompare(b.name);
       if (sortBy === "class") return (a.class_file ?? "").localeCompare(b.class_file ?? "") || a.name.localeCompare(b.name);
+      if (sortBy === "inactive") return (b.days_inactive ?? 0) - (a.days_inactive ?? 0) || a.name.localeCompare(b.name);
       return (a.faction ?? "ZZZ").localeCompare(b.faction ?? "ZZZ") || a.name.localeCompare(b.name);
     });
   }
@@ -68,8 +89,28 @@
   let visibleChars = $derived(
     account
       ? sortChars(
-          account.characters.filter((c) => realmFilter === "all" || c.realm === realmFilter)
+          account.characters.filter((c) => {
+            if (realmFilter !== "all" && c.realm !== realmFilter) return false;
+            if (ghostMode === "active" && !c.seen_by_addon && (c.days_inactive ?? 9999) >= staleThresholdDays) return false;
+            if (ghostMode === "stale" && !isStaleChar(c)) return false;
+            if (charQuery.trim()) {
+              const q = charQuery.trim().toLowerCase();
+              const hay = [c.name, c.realm, c.class_file ?? "", c.spec_name ?? "", c.guild_name ?? "", c.zone_name ?? ""]
+                .join(" ")
+                .toLowerCase();
+              if (!hay.includes(q)) return false;
+            }
+            return true;
+          })
         )
+      : []
+  );
+
+  let selectedGhostTargets = $derived(
+    account
+      ? account.characters
+          .filter((c) => selectedGhosts[charKey(c)])
+          .map((c) => ({ realm: c.realm, name: c.name, bytes: c.folder_bytes }))
       : []
   );
 
@@ -83,21 +124,6 @@
     return [...map.entries()].sort((a, b) => a[0].localeCompare(b[0]));
   });
 
-  let filteredAddons = $derived(
-    (addonsScan?.addons ?? []).filter((a) => {
-      if (addonFilter !== "all" && a.classification !== addonFilter) return false;
-      if (addonQuery.trim()) {
-        const q = addonQuery.trim().toLowerCase();
-        return a.title.toLowerCase().includes(q) || a.folder_name.toLowerCase().includes(q);
-      }
-      return true;
-    })
-  );
-
-  function charKey(c: CharacterSummary): string {
-    return c.realm + "::" + c.name;
-  }
-
   function isMainTemplateChar(c: CharacterSummary): boolean {
     if (!mainCharTemplate) return false;
     return (
@@ -110,6 +136,54 @@
     if (f === "Horde") return "text-[#E05252] bg-[#E05252]/10 border-[#E05252]/25";
     if (f === "Alliance") return "text-[#5B8DEF] bg-[#5B8DEF]/10 border-[#5B8DEF]/25";
     return "text-[#8E95A5] bg-white/[0.04] border-white/[0.08]";
+  }
+
+  function toggleGhostSelect(c: CharacterSummary) {
+    const k = charKey(c);
+    selectedGhosts = { ...selectedGhosts, [k]: !selectedGhosts[k] };
+  }
+
+  function selectAllVisibleStale() {
+    const next = { ...selectedGhosts };
+    for (const c of visibleChars) {
+      if (isStaleChar(c)) {
+        next[charKey(c)] = true;
+      }
+    }
+    selectedGhosts = next;
+  }
+
+  function clearGhostSelection() {
+    selectedGhosts = {};
+  }
+
+  async function executeGhostDelete() {
+    if (!account || selectedGhostTargets.length === 0) return;
+    copyBusy = true;
+    copyBanner = null;
+    try {
+      const res = await deleteGhostCharacters(
+        account.flavor,
+        account.account_id,
+        selectedGhostTargets.map((t) => ({ realm: t.realm, name: t.name }))
+      );
+      selectedGhosts = {};
+      showDeleteConfirm = false;
+      if (onRefresh) await onRefresh();
+      copyBanner = {
+        tone: "emerald",
+        text:
+          "Removed " +
+          res.deleted_count +
+          " ghost character folder(s), freed " +
+          formatBytes(res.bytes_freed) +
+          " (rollback backup saved).",
+      };
+    } catch (e) {
+      copyBanner = { tone: "crimson", text: String(e) };
+    } finally {
+      copyBusy = false;
+    }
   }
 
   function openCopyFor(targetChar?: CharacterSummary) {
@@ -142,7 +216,7 @@
       if (onRefresh) await onRefresh();
       copyBanner = {
         tone: "emerald",
-        text: "Main template set to " + c.name + " - " + c.realm + (autoApply ? " (auto-apply to new characters enabled)." : "."),
+        text: "Main template set to " + c.name + " - " + c.realm + (autoApply ? " (auto-apply enabled)." : "."),
       };
     } catch (e) {
       copyBanner = { tone: "crimson", text: String(e) };
@@ -199,18 +273,26 @@
       copyBusy = false;
     }
   }
+
+  function formatSyncDate(iso: string): string {
+    try {
+      return new Date(iso).toLocaleString();
+    } catch {
+      return iso;
+    }
+  }
 </script>
 
 {#if !account}
   <div class="h-full flex items-center justify-center text-[#8E95A5] text-[13px]">
-    Select a WoW account from the sidebar to inspect characters, addons, and cloud sync status.
+    Select a WoW account from the sidebar to inspect characters and cloud sync status.
   </div>
 {:else}
   <div class="p-6 max-w-[1180px] mx-auto space-y-6">
     <!-- Account Header -->
     <div class="flex flex-wrap items-start justify-between gap-4">
       <div>
-        <div class="flex items-center gap-2.5">
+        <div class="flex flex-wrap items-center gap-2">
           <h1 class="text-[20px] font-semibold tracking-tight text-[#EDEFF5]">
             {account.nickname || account.account_id}
           </h1>
@@ -222,14 +304,14 @@
               MAIN ACCOUNT
             </span>
           {/if}
-          {#if account.companion_integrity?.populated}
+          {#if syncState}
             <span class="px-2 py-0.5 rounded bg-[#34C77B]/10 border border-[#34C77B]/25 text-[11px] text-[#34C77B]">
-              Companion Verified
+              Synced ({syncState.provider}) - {formatSyncDate(syncState.last_synced_utc)}
             </span>
           {/if}
         </div>
         <p class="mt-1 font-mono-code text-[11.5px] text-[#5A6170]">
-          ID: {account.account_id} | {account.characters.length} characters | {account.total_saved_vars_count} SavedVariables | {formatBytes(account.total_bytes)}
+          ID: {account.account_id} | {account.characters.length} character folders | {account.total_saved_vars_count} SavedVariables | {formatBytes(account.total_bytes)}
         </p>
       </div>
 
@@ -270,7 +352,7 @@
       </div>
     {/if}
 
-    <!-- Top Stat Cards (including Total Gold) -->
+    <!-- Top Stat Cards -->
     <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
       <div class="vault-card rounded-lg p-3.5">
         <div class="text-[11px] text-[#8E95A5]">Total Account Gold</div>
@@ -291,7 +373,7 @@
       <div class="vault-card rounded-lg p-3.5">
         <div class="text-[11px] text-[#8E95A5]">SavedVariables</div>
         <div class="mt-1 text-[18px] font-semibold text-[#EDEFF5] tabular-nums">{account.total_saved_vars_count}</div>
-        <div class="mt-0.5 text-[10.5px] text-[#5A6170]">{formatBytes(account.total_bytes)} uncompressed</div>
+        <div class="mt-0.5 text-[10.5px] text-[#5A6170]">{formatBytes(account.total_bytes)} | {addonsScan?.addons.length ?? 0} addons</div>
       </div>
 
       <div class="vault-card rounded-lg p-3.5">
@@ -315,12 +397,49 @@
       </div>
     </div>
 
-    <!-- Characters Section with Sort / Group / Filter / Copy -->
+    <!-- Characters Toolbar: Search + Ghost Cleanup + Sort + Group -->
     <section class="space-y-3">
-      <div class="flex flex-wrap items-center justify-between gap-3">
-        <h2 class="text-[12px] font-semibold uppercase tracking-wider text-[#8E95A5]">
-          Characters ({visibleChars.length})
-        </h2>
+      <div class="flex flex-wrap items-center justify-between gap-2.5">
+        <div class="flex flex-wrap items-center gap-2">
+          <input
+            type="text"
+            bind:value={charQuery}
+            placeholder="Search character, realm, class, guild..."
+            class="w-60 px-3 py-1.5 rounded-md bg-[#161920] border border-white/[0.08] text-[12px] text-[#EDEFF5] placeholder-[#5A6170] outline-none focus:border-[#5B8DEF]/60"
+          />
+
+          <div class="flex rounded-md bg-[#161920] border border-white/[0.06] p-0.5 text-[11.5px]">
+            <button
+              onclick={() => (ghostMode = "all")}
+              class="px-2.5 py-1 rounded {ghostMode === 'all' ? 'bg-[#1D212B] text-[#EDEFF5]' : 'text-[#8E95A5]'}"
+            >
+              All ({account.characters.length})
+            </button>
+            <button
+              onclick={() => (ghostMode = "active")}
+              class="px-2.5 py-1 rounded {ghostMode === 'active' ? 'bg-[#1D212B] text-[#EDEFF5]' : 'text-[#8E95A5]'}"
+            >
+              Active
+            </button>
+            <button
+              onclick={() => (ghostMode = "stale")}
+              class="px-2.5 py-1 rounded {ghostMode === 'stale' ? 'bg-[#E55353]/20 text-[#E55353]' : 'text-[#8E95A5]'}"
+            >
+              Stale / Deleted
+            </button>
+          </div>
+
+          {#if ghostMode === "stale"}
+            <select
+              bind:value={staleThresholdDays}
+              class="px-2.5 py-1 rounded-md bg-[#161920] border border-white/[0.08] text-[11.5px] text-[#EDEFF5]"
+            >
+              <option value={90}>Inactive &gt; 90 days</option>
+              <option value={180}>Inactive &gt; 180 days</option>
+              <option value={365}>Inactive &gt; 1 year</option>
+            </select>
+          {/if}
+        </div>
 
         <div class="flex flex-wrap items-center gap-2 text-[12px]">
           <select
@@ -342,6 +461,7 @@
             <option value="level">Sort: Level</option>
             <option value="ilvl">Sort: ilvl</option>
             <option value="gold">Sort: Gold</option>
+            <option value="inactive">Sort: Oldest Modified</option>
             <option value="class">Sort: Class</option>
             <option value="faction">Sort: Faction</option>
           </select>
@@ -363,9 +483,43 @@
         </div>
       </div>
 
+      <!-- Ghost Cleanup Action Bar -->
+      {#if ghostMode === "stale" || selectedGhostTargets.length > 0}
+        <div class="px-4 py-2.5 rounded-lg bg-[#161920] border border-white/[0.08] flex flex-wrap items-center justify-between gap-3 text-[12px]">
+          <div class="text-[#8E95A5]">
+            Showing <span class="text-[#EDEFF5] font-medium">{visibleChars.length}</span> character folder(s) |
+            Selected: <span class="text-[#EDEFF5] font-medium">{selectedGhostTargets.length}</span>
+            ({formatBytes(selectedGhostTargets.reduce((a, b) => a + b.bytes, 0))})
+          </div>
+          <div class="flex items-center gap-2">
+            <button
+              onclick={selectAllVisibleStale}
+              class="px-2.5 py-1 rounded bg-[#1D212B] hover:bg-[#252A36] border border-white/[0.08] text-[#EDEFF5]"
+            >
+              Select All Visible Stale
+            </button>
+            {#if selectedGhostTargets.length > 0}
+              <button
+                onclick={clearGhostSelection}
+                class="px-2.5 py-1 rounded bg-[#111318] border border-white/[0.08] text-[#8E95A5]"
+              >
+                Clear
+              </button>
+              <button
+                disabled={wowRunning || copyBusy}
+                onclick={() => (showDeleteConfirm = true)}
+                class="px-3 py-1 rounded bg-[#E55353] hover:bg-[#D14343] text-[#0B0C0F] font-medium disabled:opacity-50"
+              >
+                Delete Selected ({selectedGhostTargets.length})
+              </button>
+            {/if}
+          </div>
+        </div>
+      {/if}
+
       {#if visibleChars.length === 0}
         <div class="vault-card rounded-lg p-5 text-[12.5px] text-[#8E95A5]">
-          No characters discovered yet. Log into World of Warcraft with the WTFVault companion addon to capture level, ilvl, gold, faction, and specs.
+          No characters match the current filter.
         </div>
       {:else if groupByRealm}
         <div class="space-y-4">
@@ -377,21 +531,32 @@
               </div>
               <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
                 {#each chars as ch}
-                  <div class="vault-card rounded-lg p-3.5 space-y-2.5">
+                  <div class="vault-card rounded-lg p-3.5 space-y-2.5 {selectedGhosts[charKey(ch)] ? 'border-[#E55353]/60' : ''}">
                     <div class="flex items-start justify-between gap-2">
-                      <div class="min-w-0">
-                        <div class="flex items-center gap-1.5">
-                          <span class="text-[14px] font-semibold truncate" style="color: {classColor(ch.class_file)}">
-                            {ch.name}
-                          </span>
-                          {#if isMainTemplateChar(ch)}
-                            <span class="px-1.5 py-0.2 rounded bg-[#5B8DEF]/20 border border-[#5B8DEF]/40 text-[9.5px] font-semibold text-[#5B8DEF]">
-                              MAIN TEMPLATE
+                      <div class="flex items-start gap-2 min-w-0">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(selectedGhosts[charKey(ch)])}
+                          onchange={() => toggleGhostSelect(ch)}
+                          class="mt-1 accent-[#E55353]"
+                        />
+                        <div class="min-w-0">
+                          <div class="flex items-center gap-1.5">
+                            <span class="text-[14px] font-semibold truncate" style="color: {classColor(ch.class_file)}">
+                              {ch.name}
                             </span>
-                          {/if}
-                        </div>
-                        <div class="text-[11.5px] text-[#8E95A5]">
-                          {ch.spec_name ? ch.spec_name + " " : ""}{ch.class_file ?? "Character"}
+                            {#if isMainTemplateChar(ch)}
+                              <span class="px-1.5 py-0.2 rounded bg-[#5B8DEF]/20 border border-[#5B8DEF]/40 text-[9.5px] font-semibold text-[#5B8DEF]">
+                                MAIN
+                              </span>
+                            {/if}
+                          </div>
+                          <div class="text-[11px] text-[#8E95A5]">
+                            {ch.spec_name ? ch.spec_name + " " : ""}{ch.class_file ?? "Character"}
+                            {#if ch.days_inactive != null && !ch.seen_by_addon}
+                              | {ch.days_inactive}d inactive
+                            {/if}
+                          </div>
                         </div>
                       </div>
                       <span class="px-2 py-0.5 rounded border text-[10.5px] font-medium shrink-0 {factionColor(ch.faction)}">
@@ -409,7 +574,7 @@
                       <span class="px-1.5 py-0.5 rounded bg-[#111318] border border-white/[0.06] text-[#E5B84B]">
                         {formatGold(ch.money_copper)}
                       </span>
-                      <span class="text-[#5A6170] ml-auto">{ch.saved_vars_count} SV</span>
+                      <span class="text-[#5A6170] ml-auto">{formatBytes(ch.folder_bytes)}</span>
                     </div>
 
                     <div class="pt-2 border-t border-white/[0.05] flex items-center justify-between gap-2 text-[11px]">
@@ -439,21 +604,29 @@
       {:else}
         <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
           {#each visibleChars as ch}
-            <div class="vault-card rounded-lg p-3.5 space-y-2.5">
+            <div class="vault-card rounded-lg p-3.5 space-y-2.5 {selectedGhosts[charKey(ch)] ? 'border-[#E55353]/60' : ''}">
               <div class="flex items-start justify-between gap-2">
-                <div class="min-w-0">
-                  <div class="flex items-center gap-1.5">
-                    <span class="text-[14px] font-semibold truncate" style="color: {classColor(ch.class_file)}">
-                      {ch.name}
-                    </span>
-                    {#if isMainTemplateChar(ch)}
-                      <span class="px-1.5 py-0.2 rounded bg-[#5B8DEF]/20 border border-[#5B8DEF]/40 text-[9.5px] font-semibold text-[#5B8DEF]">
-                        MAIN TEMPLATE
+                <div class="flex items-start gap-2 min-w-0">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(selectedGhosts[charKey(ch)])}
+                    onchange={() => toggleGhostSelect(ch)}
+                    class="mt-1 accent-[#E55353]"
+                  />
+                  <div class="min-w-0">
+                    <div class="flex items-center gap-1.5">
+                      <span class="text-[14px] font-semibold truncate" style="color: {classColor(ch.class_file)}">
+                        {ch.name}
                       </span>
-                    {/if}
-                  </div>
-                  <div class="text-[11.5px] text-[#8E95A5]">
-                    {ch.realm} | {ch.spec_name ? ch.spec_name + " " : ""}{ch.class_file ?? ""}
+                      {#if isMainTemplateChar(ch)}
+                        <span class="px-1.5 py-0.2 rounded bg-[#5B8DEF]/20 border border-[#5B8DEF]/40 text-[9.5px] font-semibold text-[#5B8DEF]">
+                          MAIN
+                        </span>
+                      {/if}
+                    </div>
+                    <div class="text-[11px] text-[#8E95A5]">
+                      {ch.realm} | {ch.spec_name ? ch.spec_name + " " : ""}{ch.class_file ?? ""}
+                    </div>
                   </div>
                 </div>
                 <span class="px-2 py-0.5 rounded border text-[10.5px] font-medium shrink-0 {factionColor(ch.faction)}">
@@ -471,7 +644,7 @@
                 <span class="px-1.5 py-0.5 rounded bg-[#111318] border border-white/[0.06] text-[#E5B84B]">
                   {formatGold(ch.money_copper)}
                 </span>
-                <span class="text-[#5A6170] ml-auto">{ch.saved_vars_count} SV</span>
+                <span class="text-[#5A6170] ml-auto">{formatBytes(ch.folder_bytes)}</span>
               </div>
 
               <div class="pt-2 border-t border-white/[0.05] flex items-center justify-between gap-2 text-[11px]">
@@ -497,106 +670,36 @@
         </div>
       {/if}
     </section>
+  </div>
 
-    <!-- Installed AddOns Table -->
-    <section class="space-y-3">
-      <div class="flex flex-wrap items-center justify-between gap-3">
-        <h2 class="text-[12px] font-semibold uppercase tracking-wider text-[#8E95A5]">
-          Installed AddOns ({filteredAddons.length})
-        </h2>
-        <div class="flex items-center gap-2">
-          <div class="flex rounded-md bg-[#161920] border border-white/[0.06] p-0.5 text-[11.5px]">
-            <button
-              onclick={() => (addonFilter = "all")}
-              class="px-2.5 py-1 rounded {addonFilter === 'all' ? 'bg-[#1D212B] text-[#EDEFF5]' : 'text-[#8E95A5]'}"
-            >
-              All
-            </button>
-            <button
-              onclick={() => (addonFilter = "public")}
-              class="px-2.5 py-1 rounded {addonFilter === 'public' ? 'bg-[#1D212B] text-[#EDEFF5]' : 'text-[#8E95A5]'}"
-            >
-              Public
-            </button>
-            <button
-              onclick={() => (addonFilter = "custom")}
-              class="px-2.5 py-1 rounded {addonFilter === 'custom' ? 'bg-[#1D212B] text-[#EDEFF5]' : 'text-[#8E95A5]'}"
-            >
-              Custom
-            </button>
-          </div>
-          <input
-            type="text"
-            bind:value={addonQuery}
-            placeholder="Filter addons..."
-            class="w-48 px-2.5 py-1 rounded-md bg-[#161920] border border-white/[0.08] text-[12px] text-[#EDEFF5] placeholder-[#5A6170] outline-none focus:border-[#5B8DEF]/60"
-          />
+  <!-- Ghost Delete Confirmation Modal -->
+  {#if showDeleteConfirm}
+    <div class="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+      <div class="w-full max-w-[460px] rounded-xl bg-[#111318] border border-white/[0.08] shadow-2xl overflow-hidden">
+        <div class="px-5 py-4 border-b border-white/[0.06]">
+          <h3 class="text-[15px] font-semibold text-[#EDEFF5]">Delete {selectedGhostTargets.length} Ghost Character Folder(s)?</h3>
+          <p class="text-[12px] text-[#8E95A5] mt-1">
+            WTFVault will save a full rollback backup of every selected folder before removing it from WTF\Account\{account.account_id}.
+          </p>
+        </div>
+        <div class="px-5 py-3.5 bg-[#0F1116] flex items-center justify-end gap-2">
+          <button
+            onclick={() => (showDeleteConfirm = false)}
+            class="px-3.5 py-1.5 rounded-md bg-[#161920] border border-white/[0.08] text-[12px] text-[#EDEFF5]"
+          >
+            Cancel
+          </button>
+          <button
+            disabled={wowRunning || copyBusy}
+            onclick={executeGhostDelete}
+            class="px-4 py-1.5 rounded-md bg-[#E55353] hover:bg-[#D14343] text-[12px] font-medium text-[#0B0C0F] disabled:opacity-50"
+          >
+            {copyBusy ? "Removing..." : "Backup & Delete"}
+          </button>
         </div>
       </div>
-
-      <div class="vault-card rounded-lg overflow-hidden">
-        <table class="w-full text-left border-collapse text-[12.5px]">
-          <thead>
-            <tr class="border-b border-white/[0.06] text-[11px] uppercase tracking-wider text-[#5A6170] bg-[#13161C]">
-              <th class="py-2.5 px-4 font-medium">AddOn</th>
-              <th class="py-2.5 px-3 font-medium">Sync Type</th>
-              <th class="py-2.5 px-3 font-medium">Version</th>
-              <th class="py-2.5 px-3 font-medium">ID</th>
-              <th class="py-2.5 px-3 font-medium text-right">Size</th>
-              <th class="py-2.5 px-4 font-medium text-right">Settings</th>
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-white/[0.04]">
-            {#each filteredAddons as addon}
-              <tr class="hover:bg-[#1D212B]/60">
-                <td class="py-2.5 px-4">
-                  <div class="font-medium text-[#EDEFF5]">{addon.title}</div>
-                  <div class="font-mono-code text-[11px] text-[#5A6170]">{addon.folder_name}</div>
-                </td>
-                <td class="py-2.5 px-3">
-                  {#if addon.classification === "public"}
-                    <span class="px-2 py-0.5 rounded bg-white/[0.04] border border-white/[0.06] text-[11px] text-[#8E95A5]">
-                      Manifest
-                    </span>
-                  {:else}
-                    <span class="px-2 py-0.5 rounded bg-[#5B8DEF]/12 border border-[#5B8DEF]/25 text-[11px] text-[#5B8DEF]">
-                      Custom Backup
-                    </span>
-                  {/if}
-                </td>
-                <td class="py-2.5 px-3 font-mono-code text-[11.5px] text-[#8E95A5]">
-                  {addon.version ?? "-"}
-                </td>
-                <td class="py-2.5 px-3 font-mono-code text-[11px] text-[#5A6170]">
-                  {#if addon.curse_project_id}CF:{addon.curse_project_id}{:else if addon.wago_id}Wago:{addon.wago_id}{:else}Local{/if}
-                </td>
-                <td class="py-2.5 px-3 text-right tabular-nums text-[#8E95A5]">
-                  {formatBytes(addon.total_bytes)}
-                </td>
-                <td class="py-2.5 px-4 text-right">
-                  {#if account.account_saved_vars.find((sv) => sv.name.toLowerCase() === (addon.folder_name + ".lua").toLowerCase())}
-                    <button
-                      onclick={() => {
-                        const m = account.account_saved_vars.find(
-                          (sv) => sv.name.toLowerCase() === (addon.folder_name + ".lua").toLowerCase()
-                        );
-                        if (m) onOpenTreeFile(m.rel_path);
-                      }}
-                      class="px-2 py-1 rounded bg-[#1D212B] hover:bg-[#252A36] border border-white/[0.06] text-[11px] text-[#EDEFF5]"
-                    >
-                      Inspect Lua
-                    </button>
-                  {:else}
-                    <span class="text-[11px] text-[#5A6170]">-</span>
-                  {/if}
-                </td>
-              </tr>
-            {/each}
-          </tbody>
-        </table>
-      </div>
-    </section>
-  </div>
+    </div>
+  {/if}
 
   <!-- Copy Character Settings Modal -->
   {#if showCopyModal}
@@ -611,12 +714,6 @@
         </div>
 
         <div class="p-5 space-y-4">
-          {#if wowRunning}
-            <div class="px-3 py-2 rounded bg-[#E55353]/10 border border-[#E55353]/25 text-[12px] text-[#E55353]">
-              Close World of Warcraft before copying character settings so live files are not overwritten.
-            </div>
-          {/if}
-
           <div class="space-y-2">
             <label for="copy-src" class="block text-[11.5px] text-[#8E95A5]">Source Character (copy FROM)</label>
             <select
@@ -641,13 +738,6 @@
                 <option value={charKey(c)}>{c.name} - {c.realm} ({c.class_file ?? "Char"})</option>
               {/each}
             </select>
-          </div>
-
-          <div class="p-3 rounded-md bg-[#161920] border border-white/[0.06] text-[11.5px] text-[#8E95A5] space-y-1">
-            <div class="font-medium text-[#EDEFF5]">Safe &amp; Automatic Rollback:</div>
-            <div>- Copies per-character SavedVariables, keybinds, macros, chat &amp; layout files.</div>
-            <div>- Surgically updates account-level AceDB / ElvUI / Details / Plater profileKeys.</div>
-            <div>- Saves an automatic rollback backup of target files before modifying anything.</div>
           </div>
         </div>
 

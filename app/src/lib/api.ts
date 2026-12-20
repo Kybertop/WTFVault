@@ -8,6 +8,7 @@ import type {
   AuthStatus,
   BackupResult,
   CharCloneResult,
+  GhostCleanupResult,
   ClearScope,
   ClearSettingsResult,
   DetectedWowInstallation,
@@ -41,6 +42,7 @@ const DEMO_BOOTSTRAP: AppBootstrapState = {
     auto_install_addon: true,
     main_character_per_account: {},
     applied_template_characters: {},
+    account_sync_states: {},
     addons_sync_mode: "hybrid",
     default_config_restore_mode: "portable_only",
     auto_sync_enabled: true,
@@ -115,6 +117,10 @@ const DEMO_ACCOUNTS: AccountSummary[] = [
         last_seen_utc: Math.floor(Date.now() / 1000) - 3600,
         saved_vars_count: 14,
         total_bytes: 482_300,
+        folder_bytes: 510_000,
+        last_modified_utc: new Date().toISOString(),
+        seen_by_addon: true,
+        days_inactive: 0,
       },
     ],
     account_saved_vars: [
@@ -322,4 +328,12 @@ export async function copyCharacterSettings(
     targetRealm,
     targetChar,
   });
+}
+
+export async function deleteGhostCharacters(
+  flavor: string,
+  accountId: string,
+  targets: { realm: string; name: string }[]
+): Promise<GhostCleanupResult> {
+  return invoke("delete_ghost_characters_cmd", { flavor, accountId, targets });
 }

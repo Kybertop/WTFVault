@@ -11,6 +11,35 @@ export interface BackupScope {
   character_stats_and_data: boolean;
 }
 
+export interface AccountSyncState {
+  last_synced_utc: string;
+  last_snapshot_id: string;
+  last_snapshot_hash: string;
+  last_total_bytes: number;
+  last_file_count: number;
+  provider: string;
+}
+
+export interface SyncProgress {
+  account_key: string;
+  operation: string;
+  phase: string;
+  percent: number;
+  completed_bytes: number;
+  total_bytes: number;
+  completed_items: number;
+  total_items: number;
+  speed_bytes_per_sec: number;
+  eta_seconds: number | null;
+  message: string;
+}
+
+export interface GhostCleanupResult {
+  deleted_count: number;
+  bytes_freed: number;
+  rollback_dir: string;
+}
+
 export interface MainCharacterRef {
   realm: string;
   character_name: string;
@@ -43,6 +72,7 @@ export interface AppConfig {
   auto_install_addon: boolean;
   main_character_per_account: Record<string, MainCharacterRef>;
   applied_template_characters: Record<string, string[]>;
+  account_sync_states: Record<string, AccountSyncState>;
   addons_sync_mode: AddOnsSyncMode;
   default_config_restore_mode: ConfigWtfRestoreMode;
   auto_sync_enabled: boolean;
@@ -125,6 +155,10 @@ export interface CharacterSummary {
   last_seen_utc: number | null;
   saved_vars_count: number;
   total_bytes: number;
+  folder_bytes: number;
+  last_modified_utc: string | null;
+  seen_by_addon: boolean;
+  days_inactive: number | null;
 }
 
 export interface AccountSummary {

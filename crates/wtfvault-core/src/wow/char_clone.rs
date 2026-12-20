@@ -305,6 +305,81 @@ pub fn copy_character_settings(
     })
 }
 
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GhostCleanupResult {
+    pub deleted_count: usize,
+    pub bytes_freed: u64,
+    pub rollback_dir: PathBuf,
+}
+
+pub fn delete_ghost_characters(
+    wow_root: &Path,
+    flavor: &str,
+    account_id: &str,
+    targets: &[(String, String)],
+    rollback_base_dir: &Path,
+    process_checker: &dyn ProcessChecker,
+) -> Result<GhostCleanupResult> {
+    if let Some(proc_name) = process_checker.running_wow_process() {
+        return Err(VaultError::WowRunning(proc_name));
+    }
+    if targets.is_empty() {
+        return Err(VaultError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "No characters selected for deletion.",
+        )));
+    }
+    let account_dir = wow_root
+        .join(flavor)
+        .join("WTF")
+        .join("Account")
+        .join(account_id);
+    let ts = Utc::now().format("%Y%m%dT%H%M%SZ");
+    let rollback_dir = rollback_base_dir.join(format!("{ts}_char_cleanup"));
+    std::fs::create_dir_all(&rollback_dir)?;
+
+    let mut deleted_count = 0usize;
+    let mut bytes_freed = 0u64;
+
+    for (realm, char_name) in targets {
+        let char_dir = account_dir.join(realm).join(char_name);
+        if !char_dir.is_dir() {
+            continue;
+        }
+        for entry in WalkDir::new(&char_dir).into_iter().filter_map(|e| e.ok()) {
+            let p = entry.path();
+            if p.is_file() {
+                if let Ok(m) = entry.metadata() {
+                    bytes_freed += m.len();
+                }
+                if let Ok(rel) = p.strip_prefix(&account_dir) {
+                    let bkp = rollback_dir.join(rel);
+                    if let Some(parent) = bkp.parent() {
+                        std::fs::create_dir_all(parent)?;
+                    }
+                    std::fs::copy(p, &bkp)?;
+                }
+            }
+        }
+        std::fs::remove_dir_all(&char_dir)?;
+        deleted_count += 1;
+
+        let realm_dir = account_dir.join(realm);
+        if let Ok(mut rd) = std::fs::read_dir(&realm_dir) {
+            if rd.next().is_none() {
+                let _ = std::fs::remove_dir(&realm_dir);
+            }
+        }
+    }
+
+    Ok(GhostCleanupResult {
+        deleted_count,
+        bytes_freed,
+        rollback_dir,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -370,5 +445,29 @@ ElvDB = {
         assert!(updated_elv.contains("[\"Kayle - Silvermoon\"] = \"KyberMain\""));
         assert!(res.rollback_dir.join("target_char/layout-local.txt").is_file());
         assert!(res.rollback_dir.join("account_sv/ElvUI.lua").is_file());
+    }
+
+    #[test]
+    fn deletes_ghost_characters_with_rollback() {
+        let dir = tempdir().unwrap();
+        let wow_root = dir.path();
+        let ghost = wow_root.join("_retail_/WTF/Account/999#1/OldRealm/DeletedAlt");
+        std::fs::create_dir_all(&ghost).unwrap();
+        std::fs::write(ghost.join("layout-local.txt"), "old").unwrap();
+
+        let res = delete_ghost_characters(
+            wow_root,
+            "_retail_",
+            "999#1",
+            &[("OldRealm".into(), "DeletedAlt".into())],
+            &dir.path().join("rollbacks"),
+            &NoWowChecker,
+        )
+        .unwrap();
+
+        assert_eq!(res.deleted_count, 1);
+        assert!(res.bytes_freed >= 3);
+        assert!(!ghost.exists());
+        assert!(res.rollback_dir.join("OldRealm/DeletedAlt/layout-local.txt").is_file());
     }
 }

@@ -34,6 +34,13 @@ pub struct MegaProvider {
 }
 
 pub fn mega_blob_segments(sha256: &str) -> (Vec<String>, String) {
+    (
+        vec![ROOT_FOLDER_NAME.to_string(), "bundles".to_string()],
+        format!("{sha256}.zst"),
+    )
+}
+
+fn mega_legacy_blob_segments(sha256: &str) -> (Vec<String>, String) {
     let prefix = sha256.get(..2).unwrap_or("00").to_string();
     (
         vec![ROOT_FOLDER_NAME.to_string(), "blobs".to_string(), prefix],
@@ -425,7 +432,11 @@ impl CloudProvider for MegaProvider {
         let (dirs, file_name) = mega_blob_segments(sha256);
         let mut guard = self.session.lock().await;
         let sess = Self::ensure_session_locked(&mut guard).await?;
-        Ok(Self::find_node_by_segments(&sess.nodes, &dirs, Some(&file_name)).is_some())
+        if Self::find_node_by_segments(&sess.nodes, &dirs, Some(&file_name)).is_some() {
+            return Ok(true);
+        }
+        let (ldirs, lname) = mega_legacy_blob_segments(sha256);
+        Ok(Self::find_node_by_segments(&sess.nodes, &ldirs, Some(&lname)).is_some())
     }
 
     async fn upload_blob(&self, sha256: &str, data: &[u8]) -> Result<()> {
@@ -442,7 +453,11 @@ impl CloudProvider for MegaProvider {
         let (dirs, file_name) = mega_blob_segments(sha256);
         let mut guard = self.session.lock().await;
         let sess = Self::ensure_session_locked(&mut guard).await?;
-        Self::download_bytes(sess, &dirs, &file_name)
+        if let Some(bytes) = Self::download_bytes(sess, &dirs, &file_name).await? {
+            return Ok(bytes);
+        }
+        let (ldirs, lname) = mega_legacy_blob_segments(sha256);
+        Self::download_bytes(sess, &ldirs, &lname)
             .await?
             .ok_or_else(|| VaultError::Cloud(format!("MEGA blob missing: {sha256}")))
     }
@@ -494,11 +509,11 @@ mod tests {
     #[test]
     fn formats_mega_blob_and_manifest_paths_cleanly() {
         let (bdirs, bname) = mega_blob_segments("ab1234567890");
-        assert_eq!(bdirs, vec!["WTFVault", "blobs", "ab"]);
+        assert_eq!(bdirs, vec!["WTFVault", "bundles"]);
         assert_eq!(bname, "ab1234567890.zst");
         assert_eq!(
             mega_cloud_path(&bdirs, &bname),
-            "/Root/WTFVault/blobs/ab/ab1234567890.zst"
+            "/Root/WTFVault/bundles/ab1234567890.zst"
         );
 
         let (mdirs, mname) =

@@ -4,6 +4,7 @@ use crate::error::{Result, VaultError};
 use crate::lua_parser::editor::set_restore_pending_sync_cvars;
 use crate::safety::guards::ProcessChecker;
 use crate::storage::atomic::atomic_write_bytes;
+use crate::storage::bundle::unpack_bundle_chunks;
 use crate::storage::crypto::{sha256_hex, CryptoConfig};
 use crate::storage::snapshot::{decode_blob, FileKind, SnapshotManifest};
 use crate::wow::config_wtf::{
@@ -78,29 +79,76 @@ pub async fn restore_snapshot(
 
     // Step 1 & 2: Download, decode, and verify exact SHA-256 of EVERY file into staging
     let mut verified_files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
-    for (rel_path, entry) in &manifest.files {
-        if !options.restore_addons
-            && matches!(
-                entry.kind,
-                FileKind::CustomAddon | FileKind::MirrorAddon | FileKind::CustomMedia
-            )
-        {
-            continue;
+    if !manifest.chunks.is_empty() {
+        // v2 fast chunked tar.zst bundle
+        let mut sorted_chunks = manifest.chunks.clone();
+        sorted_chunks.sort_by_key(|c| c.index);
+        let mut chunks_data = Vec::with_capacity(sorted_chunks.len());
+        for chunk in &sorted_chunks {
+            let data = provider.download_blob(&chunk.sha256).await?;
+            let actual = sha256_hex(&data);
+            if actual != chunk.sha256 {
+                let _ = std::fs::remove_dir_all(&staging_dir);
+                return Err(VaultError::IntegrityMismatch {
+                    path: format!("bundle chunk {}", chunk.index),
+                    expected: chunk.sha256.clone(),
+                    actual,
+                });
+            }
+            chunks_data.push(data);
         }
-        let encoded = provider.download_blob(&entry.sha256).await?;
-        let raw = decode_blob(&encoded, manifest.encrypted, crypto)?;
-        let actual = sha256_hex(&raw);
-        if actual != entry.sha256 {
-            let _ = std::fs::remove_dir_all(&staging_dir);
-            return Err(VaultError::IntegrityMismatch {
-                path: rel_path.clone(),
-                expected: entry.sha256.clone(),
-                actual,
-            });
+        let extracted = unpack_bundle_chunks(&chunks_data, manifest.encrypted, crypto)?;
+        for (rel_path, entry) in &manifest.files {
+            if !options.restore_addons
+                && matches!(
+                    entry.kind,
+                    FileKind::CustomAddon | FileKind::MirrorAddon | FileKind::CustomMedia
+                )
+            {
+                continue;
+            }
+            let raw = extracted.get(rel_path).ok_or_else(|| {
+                VaultError::Cloud(format!("File missing from bundle archive: {rel_path}"))
+            })?;
+            let actual = sha256_hex(raw);
+            if actual != entry.sha256 {
+                let _ = std::fs::remove_dir_all(&staging_dir);
+                return Err(VaultError::IntegrityMismatch {
+                    path: rel_path.clone(),
+                    expected: entry.sha256.clone(),
+                    actual,
+                });
+            }
+            let staged_path = rel_to_path(&staging_dir, rel_path);
+            atomic_write_bytes(&staged_path, raw)?;
+            verified_files.insert(rel_path.clone(), raw.clone());
         }
-        let staged_path = rel_to_path(&staging_dir, rel_path);
-        atomic_write_bytes(&staged_path, &raw)?;
-        verified_files.insert(rel_path.clone(), raw);
+    } else {
+        // v1 legacy per-file blobs fallback
+        for (rel_path, entry) in &manifest.files {
+            if !options.restore_addons
+                && matches!(
+                    entry.kind,
+                    FileKind::CustomAddon | FileKind::MirrorAddon | FileKind::CustomMedia
+                )
+            {
+                continue;
+            }
+            let encoded = provider.download_blob(&entry.sha256).await?;
+            let raw = decode_blob(&encoded, manifest.encrypted, crypto)?;
+            let actual = sha256_hex(&raw);
+            if actual != entry.sha256 {
+                let _ = std::fs::remove_dir_all(&staging_dir);
+                return Err(VaultError::IntegrityMismatch {
+                    path: rel_path.clone(),
+                    expected: entry.sha256.clone(),
+                    actual,
+                });
+            }
+            let staged_path = rel_to_path(&staging_dir, rel_path);
+            atomic_write_bytes(&staged_path, &raw)?;
+            verified_files.insert(rel_path.clone(), raw);
+        }
     }
 
     // Step 3: Snapshot current local files into rollbacks/<ts>_<account>

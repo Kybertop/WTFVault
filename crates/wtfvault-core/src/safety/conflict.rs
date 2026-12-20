@@ -178,6 +178,7 @@ mod tests {
             companion_populated: true,
             files: BTreeMap::new(),
             addons_manifest: vec![],
+            chunks: Vec::new(),
             manifest_hash: "LOCAL_NEW".into(),
         };
         let cloud = AccountIndexEntry {

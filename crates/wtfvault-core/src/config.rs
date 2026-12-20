@@ -1,5 +1,6 @@
 use crate::error::Result;
 use crate::storage::atomic::atomic_write_bytes;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -75,6 +76,16 @@ impl Default for BackupScope {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountSyncState {
+    pub last_synced_utc: DateTime<Utc>,
+    pub last_snapshot_id: String,
+    pub last_snapshot_hash: String,
+    pub last_total_bytes: u64,
+    pub last_file_count: usize,
+    pub provider: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MainCharacterRef {
     pub realm: String,
     pub character_name: String,
@@ -124,6 +135,8 @@ pub struct AppConfig {
     pub main_character_per_account: BTreeMap<String, MainCharacterRef>,
     #[serde(default)]
     pub applied_template_characters: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    pub account_sync_states: BTreeMap<String, AccountSyncState>,
     pub addons_sync_mode: AddOnsSyncMode,
     pub default_config_restore_mode: ConfigWtfRestoreMode,
     pub auto_sync_enabled: bool,
@@ -154,6 +167,7 @@ impl Default for AppConfig {
             auto_install_addon: true,
             main_character_per_account: BTreeMap::new(),
             applied_template_characters: BTreeMap::new(),
+            account_sync_states: BTreeMap::new(),
             addons_sync_mode: AddOnsSyncMode::Hybrid,
             default_config_restore_mode: ConfigWtfRestoreMode::PortableOnly,
             auto_sync_enabled: true,
