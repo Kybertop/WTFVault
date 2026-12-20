@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { AccountSummary, AuthStatus, StorageQuota } from "../lib/types";
+  import type { AccountSummary, AuthStatus, CloudProviderKind, StorageQuota } from "../lib/types";
   import { formatBytes } from "../lib/format";
 
   export type NavView = "overview" | "tree" | "rollbacks" | "settings";
@@ -8,6 +8,7 @@
     accounts = [],
     selectedKey = null,
     activeView = "overview",
+    activeProvider = "mega",
     cloudAuth,
     cloudQuota = null,
     onSelectAccount,
@@ -17,6 +18,7 @@
     accounts: AccountSummary[];
     selectedKey: string | null;
     activeView: NavView;
+    activeProvider?: CloudProviderKind;
     cloudAuth: AuthStatus;
     cloudQuota: StorageQuota | null;
     onSelectAccount: (flavor: string, accountId: string) => void;
@@ -179,7 +181,7 @@
 
   <div class="p-3 border-t border-white/[0.06] bg-[#0F1116]">
     <div class="flex items-center justify-between text-[11px]">
-      <span class="font-medium text-[#EDEFF5]">Google Drive</span>
+      <span class="font-medium text-[#EDEFF5]">{activeProvider === "mega" ? "MEGA" : activeProvider === "local" ? "Local Folder" : "Google Drive"}</span>
       <span class="flex items-center gap-1.5 text-[10.5px] {cloudAuth.connected ? 'text-[#34C77B]' : 'text-[#5A6170]'}">
         <span class="w-1.5 h-1.5 rounded-full {cloudAuth.connected ? 'bg-[#34C77B]' : 'bg-[#5A6170]'}"></span>
         {cloudAuth.connected ? "Connected" : "Not linked"}

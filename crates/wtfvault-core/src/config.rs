@@ -6,6 +6,20 @@ use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum CloudProviderKind {
+    Mega,
+    GoogleDrive,
+    Local,
+}
+
+impl Default for CloudProviderKind {
+    fn default() -> Self {
+        Self::Mega
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum AddOnsSyncMode {
     Hybrid,
     FullMirror,
@@ -59,6 +73,8 @@ pub struct AppConfig {
     #[serde(default)]
     pub onboarding_completed: bool,
     #[serde(default)]
+    pub active_cloud_provider: CloudProviderKind,
+    #[serde(default)]
     pub local_vault_dir: Option<PathBuf>,
     pub addons_sync_mode: AddOnsSyncMode,
     pub default_config_restore_mode: ConfigWtfRestoreMode,
@@ -83,6 +99,7 @@ impl Default for AppConfig {
             machine_name: host,
             wow_root: None,
             onboarding_completed: false,
+            active_cloud_provider: CloudProviderKind::Mega,
             local_vault_dir: None,
             addons_sync_mode: AddOnsSyncMode::Hybrid,
             default_config_restore_mode: ConfigWtfRestoreMode::PortableOnly,
@@ -159,17 +176,20 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
-    fn onboarding_flag_defaults_false_and_persists() {
+    fn onboarding_and_cloud_provider_persist() {
         let dir = tempdir().unwrap();
         let path = dir.path().join("config.json");
         let mut cfg = AppConfig::load_or_default(&path).unwrap();
         assert!(!cfg.onboarding_completed);
+        assert_eq!(cfg.active_cloud_provider, CloudProviderKind::Mega);
         cfg.onboarding_completed = true;
+        cfg.active_cloud_provider = CloudProviderKind::Local;
         cfg.local_vault_dir = Some(dir.path().join("vault"));
         cfg.save(&path).unwrap();
 
         let reloaded = AppConfig::load_or_default(&path).unwrap();
         assert!(reloaded.onboarding_completed);
+        assert_eq!(reloaded.active_cloud_provider, CloudProviderKind::Local);
         assert_eq!(reloaded.local_vault_dir, Some(dir.path().join("vault")));
     }
 }

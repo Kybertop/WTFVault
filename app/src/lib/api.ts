@@ -27,6 +27,7 @@ const DEMO_BOOTSTRAP: AppBootstrapState = {
     machine_name: "DESKTOP-MAIN",
     wow_root: "C:\\Program Files (x86)\\World of Warcraft",
     onboarding_completed: false,
+    active_cloud_provider: "mega",
     local_vault_dir: null,
     addons_sync_mode: "hybrid",
     default_config_restore_mode: "portable_only",
@@ -70,11 +71,9 @@ const DEMO_BOOTSTRAP: AppBootstrapState = {
     },
   ],
   running_wow_process: null,
-  cloud_auth: {
-    connected: false,
-    account_email: null,
-    account_name: null,
-  },
+  cloud_auth: { connected: false, account_email: null, account_name: null },
+  mega_auth: { connected: false, account_email: null, account_name: null },
+  google_auth: { connected: false, account_email: null, account_name: null },
   cloud_quota: {
     used_bytes: 44_040_192,
     total_bytes: 16_106_127_360,
@@ -251,4 +250,20 @@ export async function dismissPopout(): Promise<void> {
 export async function triggerPopout(payload: PopoutPayload): Promise<void> {
   if (!isTauriRuntime()) return;
   return invoke("trigger_popout", { payload });
+}
+
+export async function megaLogin(
+  email: string,
+  password: string,
+  mfaCode?: string | null
+): Promise<AuthStatus> {
+  return invoke("mega_login", { email, password, mfaCode: mfaCode || null });
+}
+
+export async function megaLogout(): Promise<void> {
+  return invoke("mega_logout");
+}
+
+export async function setActiveCloudProvider(provider: "mega" | "google_drive" | "local"): Promise<AppConfig> {
+  return invoke("set_active_cloud_provider", { provider });
 }

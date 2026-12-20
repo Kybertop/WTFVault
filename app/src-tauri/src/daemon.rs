@@ -5,7 +5,6 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition};
-use wtfvault_core::cloud::GoogleDriveProvider;
 use wtfvault_core::safety::guards::{ProcessChecker, SysinfoProcessChecker};
 use wtfvault_core::safety::restore::RestoreOptions;
 use wtfvault_core::storage::crypto::CryptoConfig;
@@ -34,7 +33,6 @@ pub fn show_popout(app: &AppHandle, payload: PopoutPayload) {
 }
 
 pub fn start_background_daemon(app: AppHandle, state: Arc<AppState>) {
-    // 1. WoW process exit watcher + queued restore runner + periodic background sync
     let app_loop = app.clone();
     let state_loop = state.clone();
     tauri::async_runtime::spawn(async move {
@@ -51,19 +49,20 @@ pub fn start_background_daemon(app: AppHandle, state: Arc<AppState>) {
                 let _ = app_loop.emit("wow-process-changed", &running);
             }
 
-            // WoW just exited -> execute any queued restore, or trigger a clean post-session sync
             if was_wow_running && !is_running {
                 tokio::time::sleep(Duration::from_secs(3)).await;
                 if let Some(queued) = state_loop.take_queued_restore().await {
                     let (cfg_snapshot, passphrase, data_dir) = state_loop.snapshot_context().await;
-                    if let Some(wow_root) = cfg_snapshot.wow_root.clone() {
-                        let provider = GoogleDriveProvider::new(cfg_snapshot.google_drive.clone());
+                    if let (Some(wow_root), Ok(provider)) = (
+                        cfg_snapshot.wow_root.clone(),
+                        state_loop.resolve_provider(&cfg_snapshot),
+                    ) {
                         let crypto = passphrase
                             .map(CryptoConfig::with_passphrase)
                             .unwrap_or_else(CryptoConfig::none);
                         let mut cfg_mut = cfg_snapshot;
                         let res = restore_account_from_cloud(
-                            &provider,
+                            provider.as_ref(),
                             &wow_root,
                             &queued.flavor,
                             &queued.account_id,
@@ -129,7 +128,6 @@ pub fn start_background_daemon(app: AppHandle, state: Arc<AppState>) {
         }
     });
 
-    // 2. Debounced WTF directory file watcher (signals UI when SavedVariables flush on /reload)
     let app_watch = app;
     let state_watch = state;
     std::thread::spawn(move || {
@@ -144,11 +142,14 @@ pub fn start_background_daemon(app: AppHandle, state: Arc<AppState>) {
             return;
         }
         let app_emit = app_watch.clone();
-        if let Ok(mut debouncer) = new_debouncer(Duration::from_secs(5), move |res: notify_debouncer_mini::DebounceEventResult| {
-            if res.is_ok() {
-                let _ = app_emit.emit("wtf-files-changed", ());
-            }
-        }) {
+        if let Ok(mut debouncer) = new_debouncer(
+            Duration::from_secs(5),
+            move |res: notify_debouncer_mini::DebounceEventResult| {
+                if res.is_ok() {
+                    let _ = app_emit.emit("wtf-files-changed", ());
+                }
+            },
+        ) {
             let _ = debouncer
                 .watcher()
                 .watch(&retail_wtf, RecursiveMode::Recursive);
@@ -164,14 +165,10 @@ async fn run_auto_sync_cycle(app: &AppHandle, state: &Arc<AppState>) {
     let Some(wow_root) = cfg.wow_root.clone() else {
         return;
     };
-    if cfg.google_drive.client_id.trim().is_empty() {
+    let Ok(provider) = state.resolve_provider(&cfg) else {
         return;
-    }
-    let provider = GoogleDriveProvider::new(cfg.google_drive.clone());
-    if !matches!(
-        wtfvault_core::cloud::CloudProvider::auth_status(&provider).await,
-        Ok(s) if s.connected
-    ) {
+    };
+    if !matches!(provider.auth_status().await, Ok(s) if s.connected) {
         return;
     }
     let crypto = passphrase
@@ -182,7 +179,7 @@ async fn run_auto_sync_cycle(app: &AppHandle, state: &Arc<AppState>) {
         if let Ok(accounts) = discover_accounts(&wow_root, &flavor.id, &cfg) {
             for acc in accounts {
                 match backup_account(
-                    &provider,
+                    provider.as_ref(),
                     &wow_root,
                     &flavor.id,
                     &acc.account_id,

@@ -4,9 +4,12 @@
     detectWowInstallations,
     googleDriveLogin,
     installCompanionAddon,
+    megaLogin,
+    megaLogout,
     openExternalUrl,
     pickFolder,
     renameAccount,
+    setActiveCloudProvider,
     updateSettings,
   } from "../lib/api";
   import { formatBytes } from "../lib/format";
@@ -27,10 +30,20 @@
   let installations = $state<DetectedWowInstallation[]>([]);
   let selectedRoot = $state("");
   let nicknames = $state<Record<string, string>>({});
+
+  // MEGA form state
+  let megaEmail = $state("");
+  let megaPassword = $state("");
+  let megaMfa = $state("");
+  let showMegaMfa = $state(false);
+
+  // Google Drive & Local fallback state
+  let showGoogleSection = $state(false);
   let clientId = $state("");
   let clientSecret = $state("");
   let showGoogleGuide = $state(false);
   let localVaultDir = $state<string | null>(null);
+
   let addonsMode = $state<"hybrid" | "full_mirror">("hybrid");
   let autoStart = $state(true);
   let busy = $state(false);
@@ -154,6 +167,37 @@
     }
   }
 
+  async function handleConnectMega() {
+    busy = true;
+    errorMsg = null;
+    statusMsg = null;
+    try {
+      const auth = await megaLogin(megaEmail.trim(), megaPassword, showMegaMfa ? megaMfa.trim() : null);
+      megaPassword = "";
+      megaMfa = "";
+      await onRefresh();
+      statusMsg = "Connected to MEGA (" + (auth.account_email ?? megaEmail.trim()) + "). Backups will store in /WTFVault.";
+    } catch (e) {
+      errorMsg = String(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function handleDisconnectMega() {
+    busy = true;
+    errorMsg = null;
+    try {
+      await megaLogout();
+      await onRefresh();
+      statusMsg = "Disconnected from MEGA.";
+    } catch (e) {
+      errorMsg = String(e);
+    } finally {
+      busy = false;
+    }
+  }
+
   async function handleConnectGoogle() {
     busy = true;
     errorMsg = null;
@@ -182,7 +226,7 @@
     const picked = await pickFolder("Select Local Backup Vault Folder");
     if (!picked) return;
     localVaultDir = picked;
-    await updateSettings({ local_vault_dir: picked });
+    await updateSettings({ local_vault_dir: picked, active_cloud_provider: "local" });
     await onRefresh();
     statusMsg = "Local backup vault configured: " + picked;
   }
@@ -229,7 +273,6 @@
 
 <div class="fixed inset-0 z-50 bg-[#0B0C0F]/95 flex items-center justify-center p-6">
   <div class="w-full max-w-[820px] max-h-[90vh] rounded-xl bg-[#111318] border border-white/[0.08] shadow-2xl flex flex-col overflow-hidden">
-    <!-- Top Progress Header -->
     <div class="px-6 py-4 border-b border-white/[0.06] flex items-center justify-between gap-4">
       <div class="flex items-center gap-2.5">
         <div class="w-6 h-6 rounded-md bg-[#161920] border border-[#5B8DEF]/50 flex items-center justify-center">
@@ -260,7 +303,6 @@
       </div>
     </div>
 
-    <!-- Step Body -->
     <div class="flex-1 overflow-y-auto p-6 space-y-4">
       {#if statusMsg}
         <div class="px-3.5 py-2 rounded-md bg-[#34C77B]/10 border border-[#34C77B]/25 text-[12px] text-[#34C77B]">
@@ -402,122 +444,185 @@
       {:else if step === 3}
         <div class="space-y-4">
           <div>
-            <h2 class="text-[16px] font-semibold text-[#EDEFF5]">3. Link Cloud Storage &amp; Sync Preferences</h2>
+            <h2 class="text-[16px] font-semibold text-[#EDEFF5]">3. Connect Cloud Storage</h2>
             <p class="text-[12px] text-[#8E95A5] mt-0.5">
-              Connect Google Drive via OAuth 2.0 PKCE (opens your browser automatically; tokens stay in Windows Credential Manager), or start with a Local Backup Folder.
+              Sign in with MEGA for instant 20 GB end-to-end encrypted cloud sync (no API keys, no extra apps). Credentials stay in Windows Credential Manager.
             </p>
           </div>
 
-          <div class="vault-card rounded-lg p-4 space-y-3">
+          <!-- PRIMARY: MEGA (Recommended) -->
+          <div class="vault-card rounded-lg p-4 space-y-3 border border-[#5B8DEF]/35">
             <div class="flex items-center justify-between gap-3">
               <div>
                 <div class="flex items-center gap-2">
-                  <span class="text-[13.5px] font-semibold text-[#EDEFF5]">Google Drive (15 GB Free)</span>
-                  {#if bootstrap.cloud_auth.connected && !localVaultDir}
+                  <span class="text-[13.5px] font-semibold text-[#EDEFF5]">MEGA Cloud Drive (20 GB Free)</span>
+                  <span class="px-2 py-0.5 rounded bg-[#5B8DEF]/15 border border-[#5B8DEF]/35 text-[10.5px] text-[#5B8DEF]">
+                    Recommended
+                  </span>
+                  {#if bootstrap.mega_auth.connected}
                     <span class="px-2 py-0.5 rounded bg-[#34C77B]/10 border border-[#34C77B]/25 text-[10.5px] text-[#34C77B]">
-                      Connected ({bootstrap.cloud_auth.account_email ?? "Google"})
+                      Connected ({bootstrap.mega_auth.account_email ?? "MEGA"})
                     </span>
                   {/if}
                 </div>
-                <div class="text-[11.5px] text-[#8E95A5]">Direct desktop OAuth 2.0 PKCE — no third-party server sees your data.</div>
-              </div>
-              <button
-                disabled={busy || !clientId.trim()}
-                onclick={handleConnectGoogle}
-                class="px-3.5 py-2 rounded-md bg-[#5B8DEF] hover:bg-[#4C7EE0] text-[12px] font-medium text-[#0B0C0F] shrink-0 disabled:opacity-50"
-              >
-                {busy ? "Waiting for Browser..." : "Save & Sign in with Google"}
-              </button>
-            </div>
-
-            <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-              <input
-                type="text"
-                bind:value={clientId}
-                placeholder="Google OAuth Desktop Client ID (*.apps.googleusercontent.com)"
-                class="w-full px-3 py-1.5 rounded-md bg-[#0B0C0F] border border-white/[0.08] font-mono-code text-[11.5px] text-[#EDEFF5] outline-none focus:border-[#5B8DEF]/60"
-              />
-              <input
-                type="password"
-                bind:value={clientSecret}
-                placeholder="Client Secret (optional for Desktop App)"
-                class="w-full px-3 py-1.5 rounded-md bg-[#0B0C0F] border border-white/[0.08] font-mono-code text-[11.5px] text-[#EDEFF5] outline-none focus:border-[#5B8DEF]/60"
-              />
-            </div>
-
-            <div>
-              <button
-                onclick={() => (showGoogleGuide = !showGoogleGuide)}
-                class="text-[11.5px] text-[#5B8DEF] hover:underline"
-              >
-                {showGoogleGuide ? "Hide Quick 1-Minute Google Client ID Guide" : "Need a Google Client ID? Open Quick 1-Minute Setup Guide"}
-              </button>
-              {#if showGoogleGuide}
-                <div class="mt-2 p-3 rounded-md bg-[#0B0C0F] border border-white/[0.06] text-[11.5px] text-[#8E95A5] space-y-1.5">
-                  <div>1. Open Google Cloud Console and enable the Google Drive API.</div>
-                  <div>2. In OAuth consent screen, pick External (Testing) and add your Gmail as a Test User.</div>
-                  <div>3. In Credentials, click Create Credentials -&gt; OAuth client ID -&gt; Desktop app, then paste the Client ID above.</div>
-                  <div class="pt-1 flex items-center gap-2">
-                    <button
-                      onclick={() => openExternalUrl("https://console.cloud.google.com/apis/library/drive.googleapis.com")}
-                      class="px-2.5 py-1 rounded bg-[#161920] hover:bg-[#1D212B] border border-white/[0.08] text-[#EDEFF5]"
-                    >
-                      1. Enable Drive API
-                    </button>
-                    <button
-                      onclick={() => openExternalUrl("https://console.cloud.google.com/apis/credentials")}
-                      class="px-2.5 py-1 rounded bg-[#161920] hover:bg-[#1D212B] border border-white/[0.08] text-[#EDEFF5]"
-                    >
-                      2. Create Desktop Client ID
-                    </button>
-                  </div>
+                <div class="text-[11.5px] text-[#8E95A5]">
+                  Sign in with your MEGA email and password — zero API setup, stores backups cleanly in /WTFVault.
                 </div>
+              </div>
+              {#if bootstrap.mega_auth.connected}
+                <button
+                  disabled={busy}
+                  onclick={handleDisconnectMega}
+                  class="px-3 py-1.5 rounded-md bg-[#1D212B] hover:bg-[#E55353]/20 border border-white/[0.08] text-[12px] text-[#EDEFF5] shrink-0"
+                >
+                  Disconnect
+                </button>
               {/if}
             </div>
-          </div>
 
-          <div class="vault-card rounded-lg p-3.5 flex items-center justify-between gap-3">
-            <div class="min-w-0">
-              <div class="text-[12.5px] font-medium text-[#EDEFF5]">Or use a Local / Synced Folder for now</div>
-              <div class="text-[11.5px] font-mono-code text-[#8E95A5] truncate">
-                {localVaultDir ?? "Point to any local folder (or existing Google Drive / OneDrive / NAS folder)"}
+            {#if !bootstrap.mega_auth.connected}
+              <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                <input
+                  type="email"
+                  bind:value={megaEmail}
+                  placeholder="MEGA Email"
+                  class="w-full px-3 py-1.5 rounded-md bg-[#0B0C0F] border border-white/[0.08] text-[12px] text-[#EDEFF5] outline-none focus:border-[#5B8DEF]/60"
+                />
+                <input
+                  type="password"
+                  bind:value={megaPassword}
+                  placeholder="MEGA Password"
+                  class="w-full px-3 py-1.5 rounded-md bg-[#0B0C0F] border border-white/[0.08] text-[12px] text-[#EDEFF5] outline-none focus:border-[#5B8DEF]/60"
+                />
               </div>
-            </div>
-            <button
-              onclick={handlePickLocalVault}
-              class="px-3 py-1.5 rounded-md bg-[#1D212B] hover:bg-[#252A36] border border-white/[0.08] text-[12px] text-[#EDEFF5] shrink-0"
-            >
-              Choose Folder...
-            </button>
+
+              <div class="flex items-center justify-between gap-3">
+                <button
+                  onclick={() => (showMegaMfa = !showMegaMfa)}
+                  class="text-[11.5px] text-[#8E95A5] hover:text-[#EDEFF5]"
+                >
+                  {showMegaMfa ? "Hide 2FA / MFA code" : "2FA / MFA Code (only if enabled on your MEGA account)"}
+                </button>
+                <button
+                  disabled={busy || !megaEmail.trim() || !megaPassword}
+                  onclick={handleConnectMega}
+                  class="px-4 py-1.5 rounded-md bg-[#5B8DEF] hover:bg-[#4C7EE0] text-[12px] font-medium text-[#0B0C0F] shrink-0 disabled:opacity-50"
+                >
+                  {busy ? "Signing in to MEGA..." : "Connect MEGA"}
+                </button>
+              </div>
+
+              {#if showMegaMfa}
+                <input
+                  type="text"
+                  bind:value={megaMfa}
+                  placeholder="6-digit MEGA 2FA code"
+                  class="w-56 px-3 py-1.5 rounded-md bg-[#0B0C0F] border border-white/[0.08] font-mono-code text-[12px] text-[#EDEFF5] outline-none focus:border-[#5B8DEF]/60"
+                />
+              {/if}
+            {/if}
           </div>
 
+          <!-- SECONDARY: Local Folder & Google Drive -->
           <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-            <div class="vault-card rounded-lg p-3.5 space-y-2 text-[12px]">
-              <div class="font-medium text-[#EDEFF5]">Sync &amp; Startup Behavior</div>
-              <label class="flex items-center gap-2 cursor-pointer text-[#8E95A5]">
-                <input type="radio" name="wizAddons" value="hybrid" bind:group={addonsMode} class="accent-[#5B8DEF]" />
-                <span>Hybrid AddOns (Manifest + Custom AddOns)</span>
-              </label>
-              <label class="flex items-center gap-2 cursor-pointer text-[#8E95A5]">
-                <input type="radio" name="wizAddons" value="full_mirror" bind:group={addonsMode} class="accent-[#5B8DEF]" />
-                <span>Full Binary Mirror (Interface\AddOns)</span>
-              </label>
-              <label class="flex items-center gap-2 cursor-pointer text-[#EDEFF5] pt-1">
-                <input type="checkbox" bind:checked={autoStart} class="accent-[#5B8DEF]" />
-                <span>Start minimized in System Tray with Windows</span>
-              </label>
+            <div class="vault-card rounded-lg p-3.5 space-y-2">
+              <div class="flex items-center justify-between">
+                <span class="text-[12.5px] font-medium text-[#EDEFF5]">Local / Synced Folder</span>
+                <button
+                  onclick={handlePickLocalVault}
+                  class="px-2.5 py-1 rounded bg-[#1D212B] hover:bg-[#252A36] border border-white/[0.08] text-[11.5px] text-[#EDEFF5]"
+                >
+                  Choose Folder...
+                </button>
+              </div>
+              <div class="text-[11px] font-mono-code text-[#8E95A5] truncate">
+                {localVaultDir ?? "Optional offline or NAS / OneDrive folder"}
+              </div>
             </div>
 
             <div class="vault-card rounded-lg p-3.5 space-y-2">
-              <div class="text-[12px] font-medium text-[#EDEFF5]">Upcoming Providers (Phase 2)</div>
-              <div class="flex flex-wrap gap-1.5 text-[11px] text-[#8E95A5]">
-                <span class="px-2 py-0.5 rounded bg-[#111318] border border-white/[0.06]">Dropbox (2 GB)</span>
-                <span class="px-2 py-0.5 rounded bg-[#111318] border border-white/[0.06]">OneDrive (5 GB)</span>
-                <span class="px-2 py-0.5 rounded bg-[#111318] border border-white/[0.06]">Cloudflare R2 (10 GB)</span>
-                <span class="px-2 py-0.5 rounded bg-[#111318] border border-white/[0.06]">WebDAV / Nextcloud</span>
-                <span class="px-2 py-0.5 rounded bg-[#111318] border border-white/[0.06]">MEGA (20 GB)</span>
+              <div class="flex items-center justify-between">
+                <span class="text-[12.5px] font-medium text-[#EDEFF5]">Google Drive (OAuth)</span>
+                <button
+                  onclick={() => (showGoogleSection = !showGoogleSection)}
+                  class="px-2.5 py-1 rounded bg-[#1D212B] hover:bg-[#252A36] border border-white/[0.08] text-[11.5px] text-[#EDEFF5]"
+                >
+                  {showGoogleSection ? "Hide" : "Configure"}
+                </button>
+              </div>
+              <div class="text-[11px] text-[#8E95A5]">
+                {bootstrap.google_auth.connected
+                  ? "Connected: " + (bootstrap.google_auth.account_email ?? "Google")
+                  : "Optional — requires Google Cloud Desktop Client ID"}
               </div>
             </div>
+          </div>
+
+          {#if showGoogleSection}
+            <div class="vault-card rounded-lg p-4 space-y-2.5">
+              <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                <input
+                  type="text"
+                  bind:value={clientId}
+                  placeholder="Google OAuth Desktop Client ID (*.apps.googleusercontent.com)"
+                  class="w-full px-3 py-1.5 rounded-md bg-[#0B0C0F] border border-white/[0.08] font-mono-code text-[11.5px] text-[#EDEFF5]"
+                />
+                <input
+                  type="password"
+                  bind:value={clientSecret}
+                  placeholder="Client Secret (optional)"
+                  class="w-full px-3 py-1.5 rounded-md bg-[#0B0C0F] border border-white/[0.08] font-mono-code text-[11.5px] text-[#EDEFF5]"
+                />
+              </div>
+              <div class="flex items-center justify-between">
+                <button
+                  onclick={() => (showGoogleGuide = !showGoogleGuide)}
+                  class="text-[11.5px] text-[#5B8DEF] hover:underline"
+                >
+                  {showGoogleGuide ? "Hide Google setup guide" : "Quick Google Client ID setup"}
+                </button>
+                <button
+                  disabled={busy || !clientId.trim()}
+                  onclick={handleConnectGoogle}
+                  class="px-3 py-1.5 rounded-md bg-[#1D212B] hover:bg-[#252A36] border border-white/[0.08] text-[12px] text-[#EDEFF5] disabled:opacity-50"
+                >
+                  Save &amp; Sign in with Google
+                </button>
+              </div>
+              {#if showGoogleGuide}
+                <div class="p-2.5 rounded bg-[#0B0C0F] border border-white/[0.06] text-[11px] text-[#8E95A5] flex items-center gap-2">
+                  <button
+                    onclick={() => openExternalUrl("https://console.cloud.google.com/apis/library/drive.googleapis.com")}
+                    class="px-2 py-1 rounded bg-[#161920] border border-white/[0.08] text-[#EDEFF5]"
+                  >
+                    1. Enable Drive API
+                  </button>
+                  <button
+                    onclick={() => openExternalUrl("https://console.cloud.google.com/apis/credentials")}
+                    class="px-2 py-1 rounded bg-[#161920] border border-white/[0.08] text-[#EDEFF5]"
+                  >
+                    2. Create Desktop Client ID
+                  </button>
+                </div>
+              {/if}
+            </div>
+          {/if}
+
+          <div class="vault-card rounded-lg p-3.5 flex flex-wrap items-center justify-between gap-4 text-[12px]">
+            <div class="flex items-center gap-4">
+              <label class="flex items-center gap-2 cursor-pointer text-[#EDEFF5]">
+                <input type="radio" name="wizAddons" value="hybrid" bind:group={addonsMode} class="accent-[#5B8DEF]" />
+                <span>Hybrid AddOns (Recommended)</span>
+              </label>
+              <label class="flex items-center gap-2 cursor-pointer text-[#8E95A5]">
+                <input type="radio" name="wizAddons" value="full_mirror" bind:group={addonsMode} class="accent-[#5B8DEF]" />
+                <span>Full AddOns Mirror</span>
+              </label>
+            </div>
+            <label class="flex items-center gap-2 cursor-pointer text-[#EDEFF5]">
+              <input type="checkbox" bind:checked={autoStart} class="accent-[#5B8DEF]" />
+              <span>Start minimized with Windows</span>
+            </label>
           </div>
         </div>
       {:else}
@@ -562,7 +667,6 @@
       {/if}
     </div>
 
-    <!-- Footer Controls -->
     <div class="px-6 py-4 border-t border-white/[0.06] bg-[#0F1116] flex items-center justify-between">
       <button
         disabled={busy}

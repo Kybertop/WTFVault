@@ -1,5 +1,6 @@
 pub mod google_drive;
 pub mod local;
+pub mod mega;
 
 use crate::error::Result;
 use crate::storage::snapshot::CloudIndex;
@@ -37,3 +38,4 @@ pub trait CloudProvider: Send + Sync {
 
 pub use google_drive::{GoogleDriveProvider, GoogleOAuthPending, StoredOAuthTokens};
 pub use local::LocalDirProvider;
+pub use mega::MegaProvider;

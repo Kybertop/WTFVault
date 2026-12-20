@@ -7,12 +7,14 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tauri::{RunEvent, WindowEvent};
 use tokio::sync::Mutex;
-use wtfvault_core::config::{default_data_dir, AppConfig};
+use wtfvault_core::cloud::{CloudProvider, GoogleDriveProvider, LocalDirProvider, MegaProvider};
+use wtfvault_core::config::{default_data_dir, AppConfig, CloudProviderKind};
 
 pub struct AppState {
     pub data_dir: PathBuf,
     pub config_path: PathBuf,
     pub config: Mutex<AppConfig>,
+    pub mega_provider: MegaProvider,
     pub e2ee_passphrase: Mutex<Option<String>>,
     pub queued_restore: Mutex<Option<QueuedRestore>>,
 }
@@ -26,8 +28,26 @@ impl AppState {
             data_dir,
             config_path,
             config: Mutex::new(config),
+            mega_provider: MegaProvider::new(),
             e2ee_passphrase: Mutex::new(None),
             queued_restore: Mutex::new(None),
+        }
+    }
+
+    pub fn resolve_provider(&self, cfg: &AppConfig) -> Result<Box<dyn CloudProvider>, String> {
+        match cfg.active_cloud_provider {
+            CloudProviderKind::Mega => Ok(Box::new(self.mega_provider.clone())),
+            CloudProviderKind::GoogleDrive => {
+                Ok(Box::new(GoogleDriveProvider::new(cfg.google_drive.clone())))
+            }
+            CloudProviderKind::Local => {
+                let dir = cfg
+                    .local_vault_dir
+                    .as_deref()
+                    .ok_or_else(|| "Local backup vault folder is not configured".to_string())?;
+                let local = LocalDirProvider::new(dir).map_err(|e| e.to_string())?;
+                Ok(Box::new(local))
+            }
         }
     }
 
@@ -70,6 +90,9 @@ pub fn run() {
             commands::install_companion_addon,
             commands::open_external_url,
             commands::update_settings,
+            commands::set_active_cloud_provider,
+            commands::mega_login,
+            commands::mega_logout,
             commands::discover_all_accounts,
             commands::rename_account,
             commands::scan_flavor_addons,

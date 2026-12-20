@@ -1,3 +1,4 @@
+export type CloudProviderKind = "mega" | "google_drive" | "local";
 export type AddOnsSyncMode = "hybrid" | "full_mirror";
 export type ConfigWtfRestoreMode = "portable_only" | "full_exact";
 export type SyncState = "no_cloud_snapshot" | "in_sync" | "local_ahead" | "cloud_ahead" | "conflict";
@@ -13,6 +14,7 @@ export interface AppConfig {
   machine_name: string;
   wow_root: string | null;
   onboarding_completed: boolean;
+  active_cloud_provider: CloudProviderKind;
   local_vault_dir: string | null;
   addons_sync_mode: AddOnsSyncMode;
   default_config_restore_mode: ConfigWtfRestoreMode;
@@ -60,6 +62,8 @@ export interface AppBootstrapState {
   flavors: FlavorInfo[];
   running_wow_process: string | null;
   cloud_auth: AuthStatus;
+  mega_auth: AuthStatus;
+  google_auth: AuthStatus;
   cloud_quota: StorageQuota | null;
   e2ee_unlocked: boolean;
 }

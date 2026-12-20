@@ -5,10 +5,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_opener::OpenerExt;
-use wtfvault_core::cloud::{
-    AuthStatus, CloudProvider, GoogleDriveProvider, LocalDirProvider, StorageQuota,
+use wtfvault_core::cloud::{AuthStatus, CloudProvider, GoogleDriveProvider, StorageQuota};
+use wtfvault_core::config::{
+    AddOnsSyncMode, AppConfig, CloudProviderKind, ConfigWtfRestoreMode, GoogleDriveSettings,
 };
-use wtfvault_core::config::{AddOnsSyncMode, AppConfig, ConfigWtfRestoreMode, GoogleDriveSettings};
 use wtfvault_core::lua_parser::editor::{clear_addon_settings, ClearScope, ClearSettingsResult};
 use wtfvault_core::lua_parser::parser::{parse_saved_variables, LuaTreeNode};
 use wtfvault_core::lua_parser::profiles::{detect_profiles, DetectedProfileInfo};
@@ -53,6 +53,8 @@ pub struct AppBootstrapState {
     pub flavors: Vec<FlavorInfo>,
     pub running_wow_process: Option<String>,
     pub cloud_auth: AuthStatus,
+    pub mega_auth: AuthStatus,
+    pub google_auth: AuthStatus,
     pub cloud_quota: Option<StorageQuota>,
     pub e2ee_unlocked: bool,
 }
@@ -69,6 +71,7 @@ pub struct LuaInspectionResult {
 pub struct SettingsPatch {
     pub wow_root: Option<PathBuf>,
     pub onboarding_completed: Option<bool>,
+    pub active_cloud_provider: Option<CloudProviderKind>,
     pub local_vault_dir: Option<PathBuf>,
     pub clear_local_vault_dir: Option<bool>,
     pub addons_sync_mode: Option<AddOnsSyncMode>,
@@ -83,18 +86,6 @@ pub struct SettingsPatch {
 
 fn map_err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
-}
-
-async fn resolve_provider(cfg: &AppConfig) -> Result<Box<dyn CloudProvider>, String> {
-    let gd = GoogleDriveProvider::new(cfg.google_drive.clone());
-    if matches!(gd.auth_status().await, Ok(s) if s.connected) {
-        return Ok(Box::new(gd));
-    }
-    if let Some(local_dir) = cfg.local_vault_dir.as_deref() {
-        let local = LocalDirProvider::new(local_dir).map_err(map_err)?;
-        return Ok(Box::new(local));
-    }
-    Ok(Box::new(gd))
 }
 
 #[tauri::command]
@@ -120,16 +111,31 @@ pub async fn get_app_state(state: State<'_, Arc<AppState>>) -> Result<AppBootstr
         .unwrap_or_default();
 
     let running_wow_process = SysinfoProcessChecker.running_wow_process();
-    let provider = resolve_provider(&cfg).await?;
-    let cloud_auth = provider.auth_status().await.unwrap_or(AuthStatus {
+    let disconnected = || AuthStatus {
         connected: false,
         account_email: None,
         account_name: None,
-    });
-    let cloud_quota = if cloud_auth.connected {
-        provider.quota().await.ok()
-    } else {
-        None
+    };
+
+    let mega_auth = state
+        .mega_provider
+        .auth_status()
+        .await
+        .unwrap_or_else(|_| disconnected());
+    let gd = GoogleDriveProvider::new(cfg.google_drive.clone());
+    let google_auth = gd.auth_status().await.unwrap_or_else(|_| disconnected());
+
+    let (cloud_auth, cloud_quota) = match state.resolve_provider(&cfg) {
+        Ok(provider) => {
+            let auth = provider.auth_status().await.unwrap_or_else(|_| disconnected());
+            let quota = if auth.connected {
+                provider.quota().await.ok()
+            } else {
+                None
+            };
+            (auth, quota)
+        }
+        Err(_) => (disconnected(), None),
     };
 
     Ok(AppBootstrapState {
@@ -140,8 +146,50 @@ pub async fn get_app_state(state: State<'_, Arc<AppState>>) -> Result<AppBootstr
         flavors,
         running_wow_process,
         cloud_auth,
+        mega_auth,
+        google_auth,
         cloud_quota,
     })
+}
+
+#[tauri::command]
+pub async fn set_active_cloud_provider(
+    state: State<'_, Arc<AppState>>,
+    provider: String,
+) -> Result<AppConfig, String> {
+    let kind = match provider.as_str() {
+        "mega" => CloudProviderKind::Mega,
+        "google_drive" => CloudProviderKind::GoogleDrive,
+        "local" => CloudProviderKind::Local,
+        other => return Err(format!("Unknown cloud provider: {other}")),
+    };
+    let mut cfg = state.config.lock().await.clone();
+    cfg.active_cloud_provider = kind;
+    state.save_config(cfg.clone()).await;
+    Ok(cfg)
+}
+
+#[tauri::command]
+pub async fn mega_login(
+    state: State<'_, Arc<AppState>>,
+    email: String,
+    password: String,
+    mfa_code: Option<String>,
+) -> Result<AuthStatus, String> {
+    let auth = state
+        .mega_provider
+        .login(&email, &password, mfa_code.as_deref())
+        .await
+        .map_err(map_err)?;
+    let mut cfg = state.config.lock().await.clone();
+    cfg.active_cloud_provider = CloudProviderKind::Mega;
+    state.save_config(cfg).await;
+    Ok(auth)
+}
+
+#[tauri::command]
+pub async fn mega_logout(state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    state.mega_provider.logout().await.map_err(map_err)
 }
 
 #[tauri::command]
@@ -187,6 +235,9 @@ pub async fn update_settings(
     }
     if let Some(v) = patch.onboarding_completed {
         cfg.onboarding_completed = v;
+    }
+    if let Some(v) = patch.active_cloud_provider {
+        cfg.active_cloud_provider = v;
     }
     if patch.clear_local_vault_dir == Some(true) {
         cfg.local_vault_dir = None;
@@ -342,7 +393,7 @@ pub async fn compare_with_cloud(
         .wow_root
         .clone()
         .ok_or_else(|| "WoW installation path is not configured".to_string())?;
-    let provider = resolve_provider(&cfg).await?;
+    let provider = state.resolve_provider(&cfg)?;
     compare_account_with_cloud(provider.as_ref(), &wow_root, &flavor, &account_id, &cfg)
         .await
         .map_err(map_err)
@@ -360,7 +411,7 @@ pub async fn run_backup(
         .wow_root
         .clone()
         .ok_or_else(|| "WoW installation path is not configured".to_string())?;
-    let provider = resolve_provider(&cfg).await?;
+    let provider = state.resolve_provider(&cfg)?;
     let crypto = pass
         .map(CryptoConfig::with_passphrase)
         .unwrap_or_else(CryptoConfig::none);
@@ -401,7 +452,9 @@ pub async fn run_restore(
                 .await;
             return Ok(None);
         }
-        return Err(format!("WoW is currently running ({proc_name}). Close WoW or queue restore."));
+        return Err(format!(
+            "WoW is currently running ({proc_name}). Close WoW or queue restore."
+        ));
     }
 
     let (mut cfg, pass, data_dir) = state.snapshot_context().await;
@@ -409,7 +462,7 @@ pub async fn run_restore(
         .wow_root
         .clone()
         .ok_or_else(|| "WoW installation path is not configured".to_string())?;
-    let provider = resolve_provider(&cfg).await?;
+    let provider = state.resolve_provider(&cfg)?;
     let crypto = pass
         .map(CryptoConfig::with_passphrase)
         .unwrap_or_else(CryptoConfig::none);
@@ -451,8 +504,8 @@ pub async fn google_drive_login(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> Result<AuthStatus, String> {
-    let cfg = state.config.lock().await.clone();
-    let provider = GoogleDriveProvider::new(cfg.google_drive);
+    let mut cfg = state.config.lock().await.clone();
+    let provider = GoogleDriveProvider::new(cfg.google_drive.clone());
     let app_opener = app.clone();
     let tokens = provider
         .run_loopback_oauth(|url| {
@@ -463,6 +516,8 @@ pub async fn google_drive_login(
         })
         .await
         .map_err(map_err)?;
+    cfg.active_cloud_provider = CloudProviderKind::GoogleDrive;
+    state.save_config(cfg).await;
     Ok(AuthStatus {
         connected: true,
         account_email: tokens.email,

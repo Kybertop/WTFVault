@@ -1,8 +1,12 @@
 <script lang="ts">
-  import type { AppBootstrapState } from "../lib/types";
+  import type { AppBootstrapState, CloudProviderKind } from "../lib/types";
   import {
     googleDriveLogin,
     googleDriveLogout,
+    megaLogin,
+    megaLogout,
+    pickFolder,
+    setActiveCloudProvider,
     setE2eePassphrase,
     triggerPopout,
     updateSettings,
@@ -19,9 +23,16 @@
   } = $props();
 
   let wowRoot = $state("");
+  let activeProvider = $state<CloudProviderKind>("mega");
+  let megaEmail = $state("");
+  let megaPassword = $state("");
+  let megaMfa = $state("");
+  let showMegaMfa = $state(false);
+
   let clientId = $state("");
   let clientSecret = $state("");
   let useAppData = $state(false);
+  let localVaultDir = $state<string | null>(null);
   let addonsMode = $state<"hybrid" | "full_mirror">("hybrid");
   let autoSync = $state(true);
   let intervalMins = $state(15);
@@ -35,9 +46,11 @@
 
   $effect(() => {
     wowRoot = bootstrap.config.wow_root ?? "";
+    activeProvider = bootstrap.config.active_cloud_provider ?? "mega";
     clientId = bootstrap.config.google_drive.client_id ?? "";
     clientSecret = bootstrap.config.google_drive.client_secret ?? "";
     useAppData = bootstrap.config.google_drive.use_app_data_folder;
+    localVaultDir = bootstrap.config.local_vault_dir ?? null;
     addonsMode = bootstrap.config.addons_sync_mode;
     autoSync = bootstrap.config.auto_sync_enabled;
     intervalMins = bootstrap.config.sync_interval_minutes;
@@ -46,6 +59,53 @@
     e2eeEnabled = bootstrap.config.e2ee_enabled;
   });
 
+  async function selectProvider(p: CloudProviderKind) {
+    busy = true;
+    errorMsg = null;
+    statusMsg = null;
+    try {
+      await setActiveCloudProvider(p);
+      await onRefresh();
+      statusMsg = "Active cloud provider switched to " + (p === "mega" ? "MEGA" : p === "local" ? "Local Folder" : "Google Drive") + ".";
+    } catch (e) {
+      errorMsg = String(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function handleMegaConnect() {
+    busy = true;
+    statusMsg = null;
+    errorMsg = null;
+    try {
+      const auth = await megaLogin(megaEmail.trim(), megaPassword, showMegaMfa ? megaMfa.trim() : null);
+      megaPassword = "";
+      megaMfa = "";
+      await onRefresh();
+      statusMsg = "Connected to MEGA as " + (auth.account_email ?? megaEmail.trim());
+    } catch (e) {
+      errorMsg = String(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function handleMegaDisconnect() {
+    busy = true;
+    statusMsg = null;
+    errorMsg = null;
+    try {
+      await megaLogout();
+      await onRefresh();
+      statusMsg = "Disconnected from MEGA.";
+    } catch (e) {
+      errorMsg = String(e);
+    } finally {
+      busy = false;
+    }
+  }
+
   async function saveAll() {
     busy = true;
     statusMsg = null;
@@ -53,6 +113,7 @@
     try {
       await updateSettings({
         wow_root: wowRoot.trim() || null,
+        active_cloud_provider: activeProvider,
         addons_sync_mode: addonsMode,
         auto_sync_enabled: autoSync,
         sync_interval_minutes: Number(intervalMins) || 15,
@@ -77,15 +138,15 @@
     }
   }
 
-  async function connectGoogle() {
+  async function handleGoogleLogin() {
     busy = true;
-    errorMsg = null;
     statusMsg = null;
+    errorMsg = null;
     try {
       await saveAll();
       const auth = await googleDriveLogin();
       await onRefresh();
-      statusMsg = "Connected to Google Drive as " + (auth.account_email ?? "Google Account");
+      statusMsg = "Connected to Google Drive (" + (auth.account_email ?? "Google Account") + ").";
     } catch (e) {
       errorMsg = String(e);
     } finally {
@@ -93,12 +154,12 @@
     }
   }
 
-  async function disconnectGoogle() {
+  async function handleGoogleLogout() {
     busy = true;
     try {
       await googleDriveLogout();
       await onRefresh();
-      statusMsg = "Disconnected Google Drive.";
+      statusMsg = "Disconnected from Google Drive.";
     } catch (e) {
       errorMsg = String(e);
     } finally {
@@ -106,21 +167,31 @@
     }
   }
 
-  const phase2Providers = [
-    { name: "Dropbox", tier: "2 GB Free", note: "OAuth 2.0 PKCE App Folder" },
-    { name: "OneDrive", tier: "5 GB Free", note: "Microsoft Graph AppFolder" },
-    { name: "Cloudflare R2", tier: "10 GB Free", note: "S3-Compatible, 0 egress" },
-    { name: "WebDAV", tier: "Nextcloud / Koofr / NAS", note: "Self-hosted & EU clouds" },
-    { name: "MEGA", tier: "20 GB Free", note: "Experimental custom E2EE" },
-  ];
+  async function handlePickLocalFolder() {
+    const picked = await pickFolder("Select Local Backup Vault Folder");
+    if (!picked) return;
+    localVaultDir = picked;
+    await updateSettings({ local_vault_dir: picked, active_cloud_provider: "local" });
+    await onRefresh();
+    statusMsg = "Local backup vault set to " + picked;
+  }
+
+  async function testPopout() {
+    await triggerPopout({
+      severity: "warning",
+      title: "Cloud snapshot available",
+      message: "A newer backup from another PC is ready to compare before restoring.",
+      account_id: null,
+    });
+  }
 </script>
 
-<div class="h-full overflow-y-auto p-6 space-y-6 max-w-[860px]">
+<div class="p-6 max-w-[900px] mx-auto space-y-5">
   <div class="flex items-start justify-between gap-4">
     <div>
       <h1 class="text-[20px] font-semibold tracking-tight text-[#EDEFF5]">Cloud &amp; Security</h1>
       <p class="mt-1 text-[12.5px] text-[#8E95A5]">
-        Configure your World of Warcraft directory, Google Drive OAuth 2.0 PKCE connection, optional client-side encryption, and background daemon behavior.
+        Connect MEGA (20 GB free, email &amp; password), Google Drive, or a local folder, and configure encryption and background sync.
       </p>
     </div>
     {#if onOpenWizard}
@@ -134,186 +205,282 @@
   </div>
 
   {#if statusMsg}
-    <div class="px-3.5 py-2 rounded-md bg-[#34C77B]/10 border border-[#34C77B]/25 text-[12px] text-[#34C77B]">
+    <div class="px-4 py-2.5 rounded-lg bg-[#34C77B]/10 border border-[#34C77B]/25 text-[12.5px] text-[#34C77B]">
       {statusMsg}
     </div>
   {/if}
   {#if errorMsg}
-    <div class="px-3.5 py-2 rounded-md bg-[#E55353]/10 border border-[#E55353]/25 text-[12px] text-[#E55353]">
+    <div class="px-4 py-2.5 rounded-lg bg-[#E55353]/10 border border-[#E55353]/25 text-[12.5px] text-[#E55353]">
       {errorMsg}
     </div>
   {/if}
 
-  <!-- WoW Path -->
-  <section class="vault-card rounded-lg p-4 space-y-3">
-    <h2 class="text-[13px] font-semibold text-[#EDEFF5]">World of Warcraft Installation</h2>
+  <!-- Active Cloud Provider Switcher -->
+  <div class="vault-card rounded-lg p-4 flex items-center justify-between gap-3">
+    <div class="text-[12.5px] text-[#8E95A5]">Active Sync Destination</div>
+    <div class="flex items-center gap-1.5">
+      <button
+        onclick={() => selectProvider("mega")}
+        class="px-3 py-1.5 rounded-md text-[12px] border {activeProvider === 'mega'
+          ? 'bg-[#5B8DEF]/15 border-[#5B8DEF]/50 text-[#EDEFF5] font-medium'
+          : 'bg-[#111318] border-white/[0.06] text-[#8E95A5]'}"
+      >
+        MEGA (Recommended)
+      </button>
+      <button
+        onclick={() => selectProvider("google_drive")}
+        class="px-3 py-1.5 rounded-md text-[12px] border {activeProvider === 'google_drive'
+          ? 'bg-[#5B8DEF]/15 border-[#5B8DEF]/50 text-[#EDEFF5] font-medium'
+          : 'bg-[#111318] border-white/[0.06] text-[#8E95A5]'}"
+      >
+        Google Drive
+      </button>
+      <button
+        onclick={() => selectProvider("local")}
+        class="px-3 py-1.5 rounded-md text-[12px] border {activeProvider === 'local'
+          ? 'bg-[#5B8DEF]/15 border-[#5B8DEF]/50 text-[#EDEFF5] font-medium'
+          : 'bg-[#111318] border-white/[0.06] text-[#8E95A5]'}"
+      >
+        Local Folder
+      </button>
+    </div>
+  </div>
+
+  <!-- MEGA Cloud Drive (Primary Recommended) -->
+  <section class="vault-card rounded-lg p-5 space-y-3 border border-[#5B8DEF]/30">
+    <div class="flex items-center justify-between gap-3">
+      <div>
+        <div class="flex items-center gap-2">
+          <h2 class="text-[14px] font-semibold text-[#EDEFF5]">MEGA Cloud Drive (20 GB Free)</h2>
+          <span class="px-2 py-0.5 rounded bg-[#5B8DEF]/15 border border-[#5B8DEF]/35 text-[10.5px] text-[#5B8DEF]">
+            Recommended
+          </span>
+        </div>
+        <p class="text-[12px] text-[#8E95A5] mt-0.5">
+          Sign in with email &amp; password — zero API setup, stores backups cleanly in /WTFVault. Credentials are encrypted in Windows Credential Manager.
+        </p>
+      </div>
+      {#if bootstrap.mega_auth.connected}
+        <span class="px-2.5 py-1 rounded-full bg-[#34C77B]/10 border border-[#34C77B]/25 text-[11px] text-[#34C77B] shrink-0">
+          Connected: {bootstrap.mega_auth.account_email ?? "MEGA"}
+        </span>
+      {/if}
+    </div>
+
+    {#if bootstrap.mega_auth.connected}
+      <div class="flex items-center gap-2">
+        <button
+          disabled={busy}
+          onclick={handleMegaDisconnect}
+          class="px-3.5 py-1.5 rounded-md bg-[#1D212B] hover:bg-[#E55353]/20 border border-white/[0.08] text-[12px] text-[#EDEFF5]"
+        >
+          Disconnect MEGA
+        </button>
+      </div>
+    {:else}
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+        <div>
+          <label for="mega-email" class="block text-[11px] text-[#8E95A5] mb-1">MEGA Email</label>
+          <input
+            id="mega-email"
+            type="email"
+            bind:value={megaEmail}
+            placeholder="you@example.com"
+            class="w-full px-3 py-1.5 rounded-md bg-[#0B0C0F] border border-white/[0.08] text-[12px] text-[#EDEFF5] outline-none focus:border-[#5B8DEF]/60"
+          />
+        </div>
+        <div>
+          <label for="mega-pass" class="block text-[11px] text-[#8E95A5] mb-1">MEGA Password</label>
+          <input
+            id="mega-pass"
+            type="password"
+            bind:value={megaPassword}
+            placeholder="Password"
+            class="w-full px-3 py-1.5 rounded-md bg-[#0B0C0F] border border-white/[0.08] text-[12px] text-[#EDEFF5] outline-none focus:border-[#5B8DEF]/60"
+          />
+        </div>
+      </div>
+
+      <div class="flex items-center justify-between gap-3">
+        <button
+          onclick={() => (showMegaMfa = !showMegaMfa)}
+          class="text-[11.5px] text-[#8E95A5] hover:text-[#EDEFF5]"
+        >
+          {showMegaMfa ? "Hide 2FA / MFA code" : "2FA / MFA Code (only if enabled on your MEGA account)"}
+        </button>
+        <button
+          disabled={busy || !megaEmail.trim() || !megaPassword}
+          onclick={handleMegaConnect}
+          class="px-4 py-1.5 rounded-md bg-[#5B8DEF] hover:bg-[#4C7EE0] text-[12px] font-medium text-[#0B0C0F] disabled:opacity-50"
+        >
+          {busy ? "Signing in to MEGA..." : "Connect MEGA"}
+        </button>
+      </div>
+
+      {#if showMegaMfa}
+        <input
+          type="text"
+          bind:value={megaMfa}
+          placeholder="6-digit MEGA 2FA code"
+          class="w-56 px-3 py-1.5 rounded-md bg-[#0B0C0F] border border-white/[0.08] font-mono-code text-[12px] text-[#EDEFF5]"
+        />
+      {/if}
+    {/if}
+  </section>
+
+  <!-- WoW Path & AddOns Sync -->
+  <section class="vault-card rounded-lg p-5 space-y-4">
+    <h2 class="text-[14px] font-semibold text-[#EDEFF5]">World of Warcraft Installation</h2>
     <div>
-      <label class="block text-[11.5px] text-[#8E95A5] mb-1" for="wow-root">Install Root Path</label>
+      <label for="wow-root-input" class="block text-[11.5px] text-[#8E95A5] mb-1.5">WoW Root Path</label>
       <input
-        id="wow-root"
+        id="wow-root-input"
         type="text"
         bind:value={wowRoot}
         placeholder="C:\Program Files (x86)\World of Warcraft"
         class="w-full px-3 py-2 rounded-md bg-[#0B0C0F] border border-white/[0.08] font-mono-code text-[12px] text-[#EDEFF5] outline-none focus:border-[#5B8DEF]/60"
       />
     </div>
-    <div class="flex items-center gap-4 text-[12px]">
-      <label class="flex items-center gap-2 cursor-pointer">
-        <input type="radio" name="addonsMode" value="hybrid" bind:group={addonsMode} class="accent-[#5B8DEF]" />
-        <span>Hybrid AddOns (Manifest + Custom AddOns &amp; Media)</span>
+
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-3 text-[12.5px]">
+      <label class="p-3 rounded-md bg-[#111318] border border-white/[0.06] flex items-start gap-2.5 cursor-pointer">
+        <input type="radio" name="addonsMode" value="hybrid" bind:group={addonsMode} class="mt-0.5 accent-[#5B8DEF]" />
+        <div>
+          <div class="font-medium text-[#EDEFF5]">Hybrid AddOns Sync (Recommended)</div>
+          <div class="text-[11px] text-[#8E95A5]">Manifest for public addons + full backup for custom/local addons &amp; fonts.</div>
+        </div>
       </label>
-      <label class="flex items-center gap-2 cursor-pointer">
-        <input type="radio" name="addonsMode" value="full_mirror" bind:group={addonsMode} class="accent-[#5B8DEF]" />
-        <span>Full Binary Mirror (Interface\AddOns)</span>
+      <label class="p-3 rounded-md bg-[#111318] border border-white/[0.06] flex items-start gap-2.5 cursor-pointer">
+        <input type="radio" name="addonsMode" value="full_mirror" bind:group={addonsMode} class="mt-0.5 accent-[#5B8DEF]" />
+        <div>
+          <div class="font-medium text-[#EDEFF5]">Full Binary Mirror</div>
+          <div class="text-[11px] text-[#8E95A5]">Upload entire Interface/AddOns tree deduplicated via SHA-256 + Zstd.</div>
+        </div>
       </label>
     </div>
   </section>
 
-  <!-- Google Drive v1 -->
-  <section class="vault-card rounded-lg p-4 space-y-3">
+  <!-- Secondary Providers: Google Drive & Local Folder -->
+  <section class="vault-card rounded-lg p-5 space-y-4">
     <div class="flex items-center justify-between">
-      <div>
-        <h2 class="text-[13px] font-semibold text-[#EDEFF5]">Google Drive (OAuth 2.0 PKCE Loopback)</h2>
-        <p class="text-[11.5px] text-[#8E95A5]">
-          Tokens are stored exclusively in Windows Credential Manager (never in plaintext files).
-        </p>
-      </div>
-      {#if bootstrap.cloud_auth.connected}
-        <button
-          disabled={busy}
-          onclick={disconnectGoogle}
-          class="px-3 py-1.5 rounded-md bg-[#E55353]/15 hover:bg-[#E55353]/25 border border-[#E55353]/30 text-[12px] text-[#E55353]"
-        >
-          Disconnect
-        </button>
-      {:else}
-        <button
-          disabled={busy || !clientId.trim()}
-          onclick={connectGoogle}
-          class="px-3.5 py-1.5 rounded-md bg-[#5B8DEF] hover:bg-[#4C7EE0] text-[12px] font-medium text-[#0B0C0F] disabled:opacity-50"
-        >
-          Sign in with Google
-        </button>
+      <h2 class="text-[14px] font-semibold text-[#EDEFF5]">Google Drive (Direct OAuth 2.0 PKCE)</h2>
+      {#if bootstrap.google_auth.connected}
+        <span class="px-2.5 py-0.5 rounded-full bg-[#34C77B]/10 border border-[#34C77B]/25 text-[11px] text-[#34C77B]">
+          Connected: {bootstrap.google_auth.account_email ?? "Google"}
+        </span>
       {/if}
     </div>
-
     <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-      <div>
-        <label class="block text-[11.5px] text-[#8E95A5] mb-1" for="gd-cid">Google OAuth Desktop Client ID</label>
-        <input
-          id="gd-cid"
-          type="text"
-          bind:value={clientId}
-          placeholder="xxxx.apps.googleusercontent.com"
-          class="w-full px-3 py-1.5 rounded-md bg-[#0B0C0F] border border-white/[0.08] font-mono-code text-[12px] text-[#EDEFF5] outline-none focus:border-[#5B8DEF]/60"
-        />
-      </div>
-      <div>
-        <label class="block text-[11.5px] text-[#8E95A5] mb-1" for="gd-sec">Client Secret (Optional for Desktop App)</label>
-        <input
-          id="gd-sec"
-          type="password"
-          bind:value={clientSecret}
-          placeholder="Optional"
-          class="w-full px-3 py-1.5 rounded-md bg-[#0B0C0F] border border-white/[0.08] font-mono-code text-[12px] text-[#EDEFF5] outline-none focus:border-[#5B8DEF]/60"
-        />
+      <input
+        type="text"
+        bind:value={clientId}
+        placeholder="Desktop OAuth Client ID (*.apps.googleusercontent.com)"
+        class="w-full px-3 py-1.5 rounded-md bg-[#0B0C0F] border border-white/[0.08] font-mono-code text-[12px] text-[#EDEFF5]"
+      />
+      <input
+        type="password"
+        bind:value={clientSecret}
+        placeholder="Client Secret (optional)"
+        class="w-full px-3 py-1.5 rounded-md bg-[#0B0C0F] border border-white/[0.08] font-mono-code text-[12px] text-[#EDEFF5]"
+      />
+    </div>
+    <div class="flex items-center justify-between gap-2">
+      <label class="flex items-center gap-2 text-[12px] text-[#8E95A5] cursor-pointer">
+        <input type="checkbox" bind:checked={useAppData} class="accent-[#5B8DEF]" />
+        <span>Store in hidden appDataFolder instead of visible /WTFVault folder</span>
+      </label>
+      <div class="flex items-center gap-2">
+        {#if bootstrap.google_auth.connected}
+          <button
+            disabled={busy}
+            onclick={handleGoogleLogout}
+            class="px-3 py-1.5 rounded-md bg-[#1D212B] hover:bg-[#E55353]/20 border border-white/[0.08] text-[12px] text-[#EDEFF5]"
+          >
+            Disconnect
+          </button>
+        {:else}
+          <button
+            disabled={busy || !clientId.trim()}
+            onclick={handleGoogleLogin}
+            class="px-3 py-1.5 rounded-md bg-[#1D212B] hover:bg-[#252A36] border border-white/[0.08] text-[12px] text-[#EDEFF5] disabled:opacity-50"
+          >
+            Connect Google Drive
+          </button>
+        {/if}
       </div>
     </div>
 
-    <label class="flex items-center gap-2 text-[12px] text-[#8E95A5] cursor-pointer">
-      <input type="checkbox" bind:checked={useAppData} class="accent-[#5B8DEF]" />
-      <span>Use hidden Google Drive appDataFolder (drive.appdata) instead of visible WTFVault folder (drive.file)</span>
-    </label>
-
-    <!-- Phase 2 Provider Slots -->
-    <div class="pt-3 border-t border-white/[0.06]">
-      <div class="text-[11px] uppercase tracking-wider text-[#5A6170] mb-2">
-        Additional Cloud Providers (Phase 2 - Pluggable CloudProvider Trait)
+    <div class="pt-3 border-t border-white/[0.06] flex items-center justify-between gap-3">
+      <div class="min-w-0">
+        <div class="text-[12.5px] font-medium text-[#EDEFF5]">Local / Synced Backup Folder</div>
+        <div class="text-[11px] font-mono-code text-[#8E95A5] truncate">
+          {localVaultDir ?? "Not configured"}
+        </div>
       </div>
-      <div class="grid grid-cols-2 md:grid-cols-3 gap-2">
-        {#each phase2Providers as p}
-          <div class="px-3 py-2 rounded-md bg-[#111318] border border-white/[0.05] opacity-75">
-            <div class="flex items-center justify-between text-[12px] font-medium text-[#EDEFF5]">
-              <span>{p.name}</span>
-              <span class="text-[10px] text-[#5A6170]">Phase 2</span>
-            </div>
-            <div class="text-[10.5px] text-[#8E95A5]">{p.tier}</div>
-          </div>
-        {/each}
-      </div>
+      <button
+        onclick={handlePickLocalFolder}
+        class="px-3 py-1.5 rounded-md bg-[#1D212B] hover:bg-[#252A36] border border-white/[0.08] text-[12px] text-[#EDEFF5] shrink-0"
+      >
+        Choose Folder...
+      </button>
     </div>
   </section>
 
-  <!-- E2EE & Background Daemon -->
-  <section class="vault-card rounded-lg p-4 space-y-3">
-    <h2 class="text-[13px] font-semibold text-[#EDEFF5]">Encryption &amp; Background Daemon</h2>
-
-    <label class="flex items-center gap-2.5 text-[12px] text-[#EDEFF5] cursor-pointer">
+  <!-- E2EE & Daemon -->
+  <section class="vault-card rounded-lg p-5 space-y-4">
+    <h2 class="text-[14px] font-semibold text-[#EDEFF5]">End-to-End Encryption &amp; Background Daemon</h2>
+    <label class="flex items-center gap-2.5 text-[12.5px] text-[#EDEFF5] cursor-pointer">
       <input type="checkbox" bind:checked={e2eeEnabled} class="accent-[#5B8DEF]" />
-      <span>Enable Client-Side E2EE (Argon2id + XChaCha20-Poly1305 per blob)</span>
+      <span>Enable extra XChaCha20-Poly1305 client-side encryption (Argon2id passphrase)</span>
     </label>
-
     {#if e2eeEnabled}
-      <div>
-        <label class="block text-[11.5px] text-[#8E95A5] mb-1" for="e2ee-pass">
-          Vault Passphrase (kept in RAM only, never saved to disk)
-        </label>
-        <input
-          id="e2ee-pass"
-          type="password"
-          bind:value={passphrase}
-          placeholder="Enter encryption passphrase..."
-          class="w-full px-3 py-1.5 rounded-md bg-[#0B0C0F] border border-white/[0.08] text-[12px] text-[#EDEFF5] outline-none focus:border-[#5B8DEF]/60"
-        />
-      </div>
+      <input
+        type="password"
+        bind:value={passphrase}
+        placeholder={bootstrap.e2ee_unlocked ? "Passphrase unlocked in memory" : "Enter encryption passphrase"}
+        class="w-full px-3 py-1.5 rounded-md bg-[#0B0C0F] border border-white/[0.08] text-[12px] text-[#EDEFF5]"
+      />
     {/if}
-
-    <div class="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
-      <label class="flex items-center gap-2 text-[12px] text-[#EDEFF5] cursor-pointer">
-        <input type="checkbox" bind:checked={autoStart} class="accent-[#5B8DEF]" />
-        <span>Launch minimized in System Tray on Windows startup</span>
-      </label>
-      <label class="flex items-center gap-2 text-[12px] text-[#EDEFF5] cursor-pointer">
+    <div class="grid grid-cols-1 md:grid-cols-3 gap-3 text-[12.5px]">
+      <label class="flex items-center gap-2 text-[#EDEFF5] cursor-pointer">
         <input type="checkbox" bind:checked={autoSync} class="accent-[#5B8DEF]" />
-        <span>Automatic background sync after WoW closes</span>
+        <span>Auto-sync when WoW closes</span>
       </label>
-      <label class="flex items-center gap-2 text-[12px] text-[#EDEFF5] cursor-pointer">
+      <label class="flex items-center gap-2 text-[#EDEFF5] cursor-pointer">
+        <input type="checkbox" bind:checked={autoStart} class="accent-[#5B8DEF]" />
+        <span>Start minimized in tray</span>
+      </label>
+      <label class="flex items-center gap-2 text-[#EDEFF5] cursor-pointer">
         <input type="checkbox" bind:checked={quietPopouts} class="accent-[#5B8DEF]" />
-        <span>Quiet mode (show pop-outs only on guards/conflicts)</span>
+        <span>Quiet popouts (alerts only)</span>
       </label>
+    </div>
+    <div class="flex items-center justify-between pt-2 border-t border-white/[0.06]">
       <div class="flex items-center gap-2 text-[12px] text-[#8E95A5]">
-        <span>Sync interval (minutes):</span>
+        <span>Periodic interval (minutes):</span>
         <input
           type="number"
           min="5"
           max="240"
           bind:value={intervalMins}
-          class="w-20 px-2 py-1 rounded bg-[#0B0C0F] border border-white/[0.08] font-mono-code text-[#EDEFF5]"
+          class="w-20 px-2 py-1 rounded bg-[#0B0C0F] border border-white/[0.08] text-[#EDEFF5] tabular-nums"
         />
       </div>
-    </div>
-
-    <div class="pt-2 flex items-center justify-between">
-      <button
-        onclick={() =>
-          triggerPopout({
-            severity: "warning",
-            title: "WTFVault Pop-Out Preview",
-            message: "Custom frameless tray alert ready. Quiet by default.",
-            account_id: null,
-          })}
-        class="px-3 py-1.5 rounded-md bg-[#1D212B] hover:bg-[#252A36] border border-white/[0.08] text-[12px] text-[#8E95A5]"
-      >
-        Test Tray Pop-Out
-      </button>
-
-      <button
-        disabled={busy}
-        onclick={saveAll}
-        class="px-4 py-2 rounded-md bg-[#5B8DEF] hover:bg-[#4C7EE0] text-[12.5px] font-medium text-[#0B0C0F] disabled:opacity-50"
-      >
-        {busy ? "Saving..." : "Save Configuration"}
-      </button>
+      <div class="flex items-center gap-2">
+        <button
+          onclick={testPopout}
+          class="px-3 py-1.5 rounded-md bg-[#1D212B] hover:bg-[#252A36] border border-white/[0.08] text-[12px] text-[#EDEFF5]"
+        >
+          Test Tray Popout
+        </button>
+        <button
+          disabled={busy}
+          onclick={saveAll}
+          class="px-4 py-1.5 rounded-md bg-[#5B8DEF] hover:bg-[#4C7EE0] text-[12px] font-medium text-[#0B0C0F]"
+        >
+          Save Settings
+        </button>
+      </div>
     </div>
   </section>
 </div>
