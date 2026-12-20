@@ -1,0 +1,214 @@
+export type AddOnsSyncMode = "hybrid" | "full_mirror";
+export type ConfigWtfRestoreMode = "portable_only" | "full_exact";
+export type SyncState = "no_cloud_snapshot" | "in_sync" | "local_ahead" | "cloud_ahead" | "conflict";
+
+export interface GoogleDriveSettings {
+  client_id: string;
+  client_secret: string | null;
+  use_app_data_folder: boolean;
+}
+
+export interface AppConfig {
+  machine_id: string;
+  machine_name: string;
+  wow_root: string | null;
+  addons_sync_mode: AddOnsSyncMode;
+  default_config_restore_mode: ConfigWtfRestoreMode;
+  auto_sync_enabled: boolean;
+  sync_interval_minutes: number;
+  auto_start_enabled: boolean;
+  quiet_popouts: boolean;
+  e2ee_enabled: boolean;
+  rollback_retention: number;
+  account_nicknames: Record<string, string>;
+  base_manifest_hashes: Record<string, string>;
+  google_drive: GoogleDriveSettings;
+}
+
+export interface FlavorInfo {
+  id: string;
+  display_name: string;
+  path: string;
+  account_count: number;
+}
+
+export interface AuthStatus {
+  connected: boolean;
+  account_email: string | null;
+  account_name: string | null;
+}
+
+export interface StorageQuota {
+  used_bytes: number;
+  total_bytes: number | null;
+}
+
+export interface AppBootstrapState {
+  config: AppConfig;
+  detected_wow_roots: string[];
+  flavors: FlavorInfo[];
+  running_wow_process: string | null;
+  cloud_auth: AuthStatus;
+  cloud_quota: StorageQuota | null;
+  e2ee_unlocked: boolean;
+}
+
+export interface CompanionIntegrity {
+  populated: boolean;
+  addon_version: string | null;
+  last_saved_utc: number | null;
+  client_build: string | null;
+  interface_version: number | null;
+}
+
+export interface SavedVarFileInfo {
+  name: string;
+  rel_path: string;
+  bytes: number;
+  modified_utc: string | null;
+}
+
+export interface CharacterSummary {
+  name: string;
+  realm: string;
+  class_file: string | null;
+  level: number | null;
+  spec_name: string | null;
+  faction: string | null;
+  last_seen_utc: number | null;
+  saved_vars_count: number;
+  total_bytes: number;
+}
+
+export interface AccountSummary {
+  flavor: string;
+  account_id: string;
+  nickname: string | null;
+  path: string;
+  characters: CharacterSummary[];
+  account_saved_vars: SavedVarFileInfo[];
+  total_saved_vars_count: number;
+  total_bytes: number;
+  companion_integrity: CompanionIntegrity | null;
+}
+
+export interface AddOnInfo {
+  folder_name: string;
+  title: string;
+  version: string | null;
+  author: string | null;
+  interface: string | null;
+  curse_project_id: string | null;
+  wago_id: string | null;
+  saved_variables: string[];
+  saved_variables_per_character: string[];
+  classification: "public" | "custom";
+  total_bytes: number;
+}
+
+export interface AddOnsScanResult {
+  addons: AddOnInfo[];
+  custom_media_paths: string[];
+}
+
+export interface LuaTreeNode {
+  key: string;
+  path: string[];
+  kind: string;
+  preview: string;
+  child_count: number;
+  approx_bytes: number;
+  children: LuaTreeNode[];
+}
+
+export interface DetectedProfileInfo {
+  root_var: string;
+  framework: string;
+  profile_names: string[];
+  character_mappings: Record<string, string>;
+  namespaces: string[];
+}
+
+export interface LuaInspectionResult {
+  file_path: string;
+  file_bytes: number;
+  roots: LuaTreeNode[];
+  profiles: DetectedProfileInfo[];
+}
+
+export type ClearScope =
+  | { mode: "whole_file" }
+  | { mode: "root_variable"; root_var: string }
+  | { mode: "profile"; root_var: string; profile_name: string };
+
+export interface ClearSettingsResult {
+  target_file: string;
+  backup_path: string;
+  action: string;
+}
+
+export interface GuardAlert {
+  guard_id: string;
+  title: string;
+  reasons: string[];
+  local_sv_count: number;
+  cloud_sv_count: number;
+  local_bytes: number;
+  cloud_bytes: number;
+}
+
+export interface SyncDiff {
+  state: SyncState;
+  flavor: string;
+  account_id: string;
+  local_hash: string;
+  cloud_hash: string | null;
+  base_hash: string | null;
+  local_timestamp_utc: string;
+  cloud_timestamp_utc: string | null;
+  cloud_source_machine: string | null;
+  local_saved_vars_count: number;
+  cloud_saved_vars_count: number | null;
+  local_bytes: number;
+  cloud_bytes: number | null;
+  added_files: string[];
+  modified_files: string[];
+  removed_files: string[];
+  changed_addons: string[];
+  guard_alert: GuardAlert | null;
+}
+
+export interface BackupResult {
+  manifest_path: string;
+  manifest_hash: string;
+  uploaded_blobs: number;
+  deduplicated_blobs: number;
+  total_files: number;
+  total_uncompressed_bytes: number;
+}
+
+export interface RestoreOptions {
+  config_wtf_mode: ConfigWtfRestoreMode;
+  override_blizzard_server_sync: boolean;
+  restore_addons: boolean;
+  rollback_retention: number;
+}
+
+export interface RollbackReceipt {
+  rollback_id: string;
+  created_utc: string;
+  flavor: string;
+  account_id: string;
+  source_manifest_hash: string;
+  target_flavor_root: string;
+  backup_dir: string;
+  restored_files: string[];
+  backed_up_files: string[];
+}
+
+export interface PopoutPayload {
+  severity: "success" | "warning" | "danger" | "error";
+  title: string;
+  message: string;
+  account_id: string | null;
+}

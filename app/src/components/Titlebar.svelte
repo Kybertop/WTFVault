@@ -1,0 +1,97 @@
+<script lang="ts">
+  import { getCurrentWindow } from "@tauri-apps/api/window";
+  import { isTauriRuntime } from "../lib/api";
+
+  let {
+    runningWow = null,
+    syncStatusLabel = "Ready",
+    syncStatusTone = "emerald",
+    cloudConnected = false,
+  }: {
+    runningWow: string | null;
+    syncStatusLabel: string;
+    syncStatusTone: "emerald" | "amber" | "crimson" | "muted";
+    cloudConnected: boolean;
+  } = $props();
+
+  async function minimizeWin() {
+    if (isTauriRuntime()) await getCurrentWindow().minimize();
+  }
+  async function toggleMaxWin() {
+    if (isTauriRuntime()) await getCurrentWindow().toggleMaximize();
+  }
+  async function closeWin() {
+    if (isTauriRuntime()) await getCurrentWindow().close();
+  }
+
+  let dotClass = $derived(
+    syncStatusTone === "emerald"
+      ? "bg-[#34C77B]"
+      : syncStatusTone === "amber"
+        ? "bg-[#E5A93B]"
+        : syncStatusTone === "crimson"
+          ? "bg-[#E55353]"
+          : "bg-[#5A6170]"
+  );
+</script>
+
+<header
+  data-tauri-drag-region
+  class="h-10 shrink-0 bg-[#111318] border-b border-white/[0.06] flex items-center justify-between px-3 select-none"
+>
+  <div data-tauri-drag-region class="flex items-center gap-2.5">
+    <div class="w-5 h-5 rounded-[4px] bg-[#161920] border border-[#5B8DEF]/50 flex items-center justify-center">
+      <svg class="w-3 h-3 text-[#5B8DEF]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75">
+        <rect x="3" y="4" width="18" height="16" rx="2" />
+        <circle cx="12" cy="12" r="3" />
+      </svg>
+    </div>
+    <span class="text-[13px] font-semibold tracking-tight text-[#EDEFF5]">WTFVault</span>
+    <span class="text-[11px] font-mono-code text-[#5A6170]">v0.1.0</span>
+  </div>
+
+  <div data-tauri-drag-region class="flex items-center gap-2">
+    {#if runningWow}
+      <div class="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#E5A93B]/10 border border-[#E5A93B]/25 text-[11px] text-[#E5A93B]">
+        <span class="w-1.5 h-1.5 rounded-full bg-[#E5A93B]"></span>
+        <span>WoW Running ({runningWow}) - Restore Locked</span>
+      </div>
+    {/if}
+
+    <div class="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#161920] border border-white/[0.06] text-[11px] text-[#8E95A5]">
+      <span class="w-1.5 h-1.5 rounded-full {dotClass}"></span>
+      <span>{cloudConnected ? syncStatusLabel : "Cloud Offline"}</span>
+    </div>
+  </div>
+
+  <div class="flex items-center gap-1">
+    <button
+      onclick={minimizeWin}
+      title="Minimize"
+      class="w-7 h-7 rounded flex items-center justify-center text-[#8E95A5] hover:text-[#EDEFF5] hover:bg-[#1D212B]"
+    >
+      <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+        <line x1="5" y1="12" x2="19" y2="12" />
+      </svg>
+    </button>
+    <button
+      onclick={toggleMaxWin}
+      title="Maximize"
+      class="w-7 h-7 rounded flex items-center justify-center text-[#8E95A5] hover:text-[#EDEFF5] hover:bg-[#1D212B]"
+    >
+      <svg class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+        <rect x="4" y="4" width="16" height="16" rx="1.5" />
+      </svg>
+    </button>
+    <button
+      onclick={closeWin}
+      title="Close to System Tray"
+      class="w-7 h-7 rounded flex items-center justify-center text-[#8E95A5] hover:text-[#EDEFF5] hover:bg-[#E55353]/20 hover:text-[#E55353]"
+    >
+      <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+        <line x1="6" y1="6" x2="18" y2="18" />
+        <line x1="18" y1="6" x2="6" y2="18" />
+      </svg>
+    </button>
+  </div>
+</header>
