@@ -12,6 +12,8 @@ export interface AppConfig {
   machine_id: string;
   machine_name: string;
   wow_root: string | null;
+  onboarding_completed: boolean;
+  local_vault_dir: string | null;
   addons_sync_mode: AddOnsSyncMode;
   default_config_restore_mode: ConfigWtfRestoreMode;
   auto_sync_enabled: boolean;
@@ -32,6 +34,14 @@ export interface FlavorInfo {
   account_count: number;
 }
 
+export interface DetectedWowInstallation {
+  path: string;
+  source: string;
+  flavors: FlavorInfo[];
+  total_accounts: number;
+  companion_addon_installed: boolean;
+}
+
 export interface AuthStatus {
   connected: boolean;
   account_email: string | null;
@@ -46,6 +56,7 @@ export interface StorageQuota {
 export interface AppBootstrapState {
   config: AppConfig;
   detected_wow_roots: string[];
+  detected_installations: DetectedWowInstallation[];
   flavors: FlavorInfo[];
   running_wow_process: string | null;
   cloud_auth: AuthStatus;

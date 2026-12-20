@@ -11,9 +11,11 @@
   let {
     bootstrap,
     onRefresh,
+    onOpenWizard,
   }: {
     bootstrap: AppBootstrapState;
     onRefresh: () => Promise<void>;
+    onOpenWizard?: () => void;
   } = $props();
 
   let wowRoot = $state("");
@@ -114,11 +116,21 @@
 </script>
 
 <div class="h-full overflow-y-auto p-6 space-y-6 max-w-[860px]">
-  <div>
-    <h1 class="text-[20px] font-semibold tracking-tight text-[#EDEFF5]">Cloud &amp; Security</h1>
-    <p class="mt-1 text-[12.5px] text-[#8E95A5]">
-      Configure your World of Warcraft directory, Google Drive OAuth 2.0 PKCE connection, optional client-side encryption, and background daemon behavior.
-    </p>
+  <div class="flex items-start justify-between gap-4">
+    <div>
+      <h1 class="text-[20px] font-semibold tracking-tight text-[#EDEFF5]">Cloud &amp; Security</h1>
+      <p class="mt-1 text-[12.5px] text-[#8E95A5]">
+        Configure your World of Warcraft directory, Google Drive OAuth 2.0 PKCE connection, optional client-side encryption, and background daemon behavior.
+      </p>
+    </div>
+    {#if onOpenWizard}
+      <button
+        onclick={onOpenWizard}
+        class="px-3 py-1.5 rounded-md bg-[#161920] hover:bg-[#1D212B] border border-white/[0.08] text-[12px] text-[#EDEFF5] shrink-0"
+      >
+        Re-run Setup &amp; Tutorial
+      </button>
+    {/if}
   </div>
 
   {#if statusMsg}

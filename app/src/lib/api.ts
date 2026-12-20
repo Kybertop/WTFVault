@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import type {
   AccountSummary,
   AddOnsScanResult,
@@ -8,6 +9,7 @@ import type {
   BackupResult,
   ClearScope,
   ClearSettingsResult,
+  DetectedWowInstallation,
   LuaInspectionResult,
   PopoutPayload,
   RestoreOptions,
@@ -24,6 +26,8 @@ const DEMO_BOOTSTRAP: AppBootstrapState = {
     machine_id: "demo-pc-1",
     machine_name: "DESKTOP-MAIN",
     wow_root: "C:\\Program Files (x86)\\World of Warcraft",
+    onboarding_completed: false,
+    local_vault_dir: null,
     addons_sync_mode: "hybrid",
     default_config_restore_mode: "portable_only",
     auto_sync_enabled: true,
@@ -41,6 +45,22 @@ const DEMO_BOOTSTRAP: AppBootstrapState = {
     },
   },
   detected_wow_roots: ["C:\\Program Files (x86)\\World of Warcraft"],
+  detected_installations: [
+    {
+      path: "C:\\Program Files (x86)\\World of Warcraft",
+      source: "registry",
+      flavors: [
+        {
+          id: "_retail_",
+          display_name: "Retail (Midnight)",
+          path: "C:\\Program Files (x86)\\World of Warcraft\\_retail_",
+          account_count: 1,
+        },
+      ],
+      total_accounts: 1,
+      companion_addon_installed: true,
+    },
+  ],
   flavors: [
     {
       id: "_retail_",
@@ -80,26 +100,12 @@ const DEMO_ACCOUNTS: AccountSummary[] = [
         saved_vars_count: 14,
         total_bytes: 482_300,
       },
-      {
-        name: "Miko",
-        realm: "Silvermoon",
-        class_file: "MAGE",
-        level: 80,
-        spec_name: "Frost",
-        faction: "Alliance",
-        last_seen_utc: Math.floor(Date.now() / 1000) - 86400,
-        saved_vars_count: 11,
-        total_bytes: 295_100,
-      },
     ],
     account_saved_vars: [
       { name: "ElvUI.lua", rel_path: "SavedVariables/ElvUI.lua", bytes: 1_840_210, modified_utc: new Date().toISOString() },
-      { name: "Details.lua", rel_path: "SavedVariables/Details.lua", bytes: 4_120_800, modified_utc: new Date().toISOString() },
-      { name: "Mounto.lua", rel_path: "SavedVariables/Mounto.lua", bytes: 128_400, modified_utc: new Date().toISOString() },
-      { name: "WTFVault.lua", rel_path: "SavedVariables/WTFVault.lua", bytes: 42_180, modified_utc: new Date().toISOString() },
     ],
-    total_saved_vars_count: 29,
-    total_bytes: 6_908_990,
+    total_saved_vars_count: 15,
+    total_bytes: 2_322_510,
     companion_integrity: {
       populated: true,
       addon_version: "0.1.0",
@@ -113,6 +119,30 @@ const DEMO_ACCOUNTS: AccountSummary[] = [
 export async function getAppState(): Promise<AppBootstrapState> {
   if (!isTauriRuntime()) return structuredClone(DEMO_BOOTSTRAP);
   return invoke("get_app_state");
+}
+
+export async function detectWowInstallations(): Promise<DetectedWowInstallation[]> {
+  if (!isTauriRuntime()) return structuredClone(DEMO_BOOTSTRAP.detected_installations);
+  return invoke("detect_wow_installations");
+}
+
+export async function installCompanionAddon(wowRoot: string, flavor: string): Promise<string> {
+  if (!isTauriRuntime()) return wowRoot + "\\" + flavor + "\\Interface\\AddOns\\WTFVault";
+  return invoke("install_companion_addon", { wowRoot, flavor });
+}
+
+export async function pickFolder(title: string): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  const selected = await openDialog({ directory: true, multiple: false, title });
+  return typeof selected === "string" ? selected : null;
+}
+
+export async function openExternalUrl(url: string): Promise<void> {
+  if (!isTauriRuntime()) {
+    window.open(url, "_blank", "noopener,noreferrer");
+    return;
+  }
+  return invoke("open_external_url", { url });
 }
 
 export async function updateSettings(patch: Record<string, unknown>): Promise<AppConfig> {
@@ -142,52 +172,7 @@ export async function renameAccount(
 }
 
 export async function scanFlavorAddons(flavor: string): Promise<AddOnsScanResult> {
-  if (!isTauriRuntime()) {
-    return {
-      addons: [
-        {
-          folder_name: "ElvUI",
-          title: "ElvUI",
-          version: "14.02",
-          author: "Tukui",
-          interface: "120107",
-          curse_project_id: "334372",
-          wago_id: null,
-          saved_variables: ["ElvDB", "ElvPrivateDB"],
-          saved_variables_per_character: ["ElvCharacterDB"],
-          classification: "public",
-          total_bytes: 18_240_000,
-        },
-        {
-          folder_name: "Mounto",
-          title: "Mounto",
-          version: "4.11.3",
-          author: "Kybertop",
-          interface: "120107",
-          curse_project_id: null,
-          wago_id: null,
-          saved_variables: ["MountoDB"],
-          saved_variables_per_character: ["MountoCharDB"],
-          classification: "custom",
-          total_bytes: 1_450_000,
-        },
-        {
-          folder_name: "WTFVault",
-          title: "WTFVault",
-          version: "0.1.0",
-          author: "Kybertop",
-          interface: "120107",
-          curse_project_id: null,
-          wago_id: null,
-          saved_variables: ["WTFVaultDB"],
-          saved_variables_per_character: ["WTFVaultCharDB"],
-          classification: "custom",
-          total_bytes: 24_000,
-        },
-      ],
-      custom_media_paths: [],
-    };
-  }
+  if (!isTauriRuntime()) return { addons: [], custom_media_paths: [] };
   return invoke("scan_flavor_addons", { flavor });
 }
 
@@ -196,90 +181,6 @@ export async function inspectSavedVariables(
   accountId: string,
   relPath: string
 ): Promise<LuaInspectionResult> {
-  if (!isTauriRuntime()) {
-    return {
-      file_path: DEMO_ACCOUNTS[0].path + "\\" + relPath,
-      file_bytes: 1_840_210,
-      profiles: [
-        {
-          root_var: "ElvDB",
-          framework: "elv_ui",
-          profile_names: ["Default", "RaidMain", "MythicPlus"],
-          character_mappings: { "Kayle - Silvermoon": "RaidMain", "Miko - Silvermoon": "MythicPlus" },
-          namespaces: ["ActionBars", "UnitFrames", "NamePlates"],
-        },
-      ],
-      roots: [
-        {
-          key: "ElvDB",
-          path: ["ElvDB"],
-          kind: "table",
-          preview: "{ 2 entries }",
-          child_count: 2,
-          approx_bytes: 1840000,
-          children: [
-            {
-              key: "profileKeys",
-              path: ["ElvDB", "profileKeys"],
-              kind: "table",
-              preview: "{ 2 entries }",
-              child_count: 2,
-              approx_bytes: 120,
-              children: [
-                {
-                  key: "Kayle - Silvermoon",
-                  path: ["ElvDB", "profileKeys", "Kayle - Silvermoon"],
-                  kind: "string",
-                  preview: '"RaidMain"',
-                  child_count: 0,
-                  approx_bytes: 10,
-                  children: [],
-                },
-                {
-                  key: "Miko - Silvermoon",
-                  path: ["ElvDB", "profileKeys", "Miko - Silvermoon"],
-                  kind: "string",
-                  preview: '"MythicPlus"',
-                  child_count: 0,
-                  approx_bytes: 12,
-                  children: [],
-                },
-              ],
-            },
-            {
-              key: "profiles",
-              path: ["ElvDB", "profiles"],
-              kind: "table",
-              preview: "{ 3 entries }",
-              child_count: 3,
-              approx_bytes: 1800000,
-              children: [
-                {
-                  key: "RaidMain",
-                  path: ["ElvDB", "profiles", "RaidMain"],
-                  kind: "table",
-                  preview: "{ 1 entries }",
-                  child_count: 1,
-                  approx_bytes: 600000,
-                  children: [
-                    {
-                      key: "uiScale",
-                      path: ["ElvDB", "profiles", "RaidMain", "uiScale"],
-                      kind: "number",
-                      preview: "0.71",
-                      child_count: 0,
-                      approx_bytes: 8,
-                      children: [],
-                    },
-                  ],
-                },
-              ],
-            },
-          ],
-        },
-      ],
-    };
-  }
   return invoke("inspect_saved_variables", { flavor, accountId, relPath });
 }
 
@@ -289,39 +190,10 @@ export async function clearAddonSettings(
   relPath: string,
   scope: ClearScope
 ): Promise<ClearSettingsResult> {
-  if (!isTauriRuntime()) {
-    return {
-      target_file: relPath,
-      backup_path: "%LOCALAPPDATA%\\WTFVault\\rollbacks\\preview",
-      action: "Simulated clear (" + scope.mode + ")",
-    };
-  }
   return invoke("clear_addon_settings_cmd", { flavor, accountId, relPath, scope });
 }
 
 export async function compareWithCloud(flavor: string, accountId: string): Promise<SyncDiff> {
-  if (!isTauriRuntime()) {
-    return {
-      state: "conflict",
-      flavor,
-      account_id: accountId,
-      local_hash: "a91c04f1e29d",
-      cloud_hash: "7b82e109cc40",
-      base_hash: "1100aa22ff01",
-      local_timestamp_utc: new Date().toISOString(),
-      cloud_timestamp_utc: new Date(Date.now() - 45 * 60_000).toISOString(),
-      cloud_source_machine: "LAPTOP-TRAVEL",
-      local_saved_vars_count: 29,
-      cloud_saved_vars_count: 28,
-      local_bytes: 6_908_990,
-      cloud_bytes: 6_740_120,
-      added_files: ["WTF/Account/12345678#1/SavedVariables/Mounto.lua"],
-      modified_files: ["WTF/Account/12345678#1/SavedVariables/ElvUI.lua"],
-      removed_files: [],
-      changed_addons: ["ElvUI", "Mounto"],
-      guard_alert: null,
-    };
-  }
   return invoke("compare_with_cloud", { flavor, accountId });
 }
 

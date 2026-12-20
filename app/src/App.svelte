@@ -29,6 +29,7 @@
   import RollbacksView from "./components/RollbacksView.svelte";
   import SettingsView from "./components/SettingsView.svelte";
   import PopoutView from "./components/PopoutView.svelte";
+  import OnboardingWizard from "./components/OnboardingWizard.svelte";
 
   const isPopoutRoute =
     typeof window !== "undefined" &&
@@ -44,6 +45,7 @@
   let activeDiff = $state<SyncDiff | null>(null);
   let busy = $state(false);
   let banner = $state<{ tone: "emerald" | "crimson"; text: string } | null>(null);
+  let showWizard = $state(false);
 
   let selectedAccount = $derived(
     accounts.find((a) => a.flavor + "::" + a.account_id === selectedKey) ?? null
@@ -56,6 +58,9 @@
       listRollbacks(),
     ]);
     bootstrap = bs;
+    if (!bs.config.onboarding_completed) {
+      showWizard = true;
+    }
     accounts = accs;
     rollbacks = rbs;
     if (!selectedKey && accs.length > 0) {
@@ -250,11 +255,23 @@
               onUndo={handleUndoRollback}
             />
           {:else}
-            <SettingsView {bootstrap} onRefresh={refreshAll} />
+            <SettingsView {bootstrap} onRefresh={refreshAll} onOpenWizard={() => (showWizard = true)} />
           {/if}
         </div>
       </main>
     </div>
+
+    {#if showWizard && bootstrap}
+      <OnboardingWizard
+        {bootstrap}
+        {accounts}
+        onRefresh={refreshAll}
+        onComplete={async () => {
+          showWizard = false;
+          await refreshAll();
+        }}
+      />
+    {/if}
 
     {#if activeDiff}
       <SyncModal

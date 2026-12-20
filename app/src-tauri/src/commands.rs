@@ -5,7 +5,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_opener::OpenerExt;
-use wtfvault_core::cloud::{AuthStatus, CloudProvider, GoogleDriveProvider, StorageQuota};
+use wtfvault_core::cloud::{
+    AuthStatus, CloudProvider, GoogleDriveProvider, LocalDirProvider, StorageQuota,
+};
 use wtfvault_core::config::{AddOnsSyncMode, AppConfig, ConfigWtfRestoreMode, GoogleDriveSettings};
 use wtfvault_core::lua_parser::editor::{clear_addon_settings, ClearScope, ClearSettingsResult};
 use wtfvault_core::lua_parser::parser::{parse_saved_variables, LuaTreeNode};
@@ -15,19 +17,39 @@ use wtfvault_core::safety::guards::{ProcessChecker, SysinfoProcessChecker};
 use wtfvault_core::safety::restore::{
     list_rollbacks, undo_rollback, RestoreOptions, RollbackReceipt,
 };
+use wtfvault_core::storage::atomic::atomic_write_bytes;
 use wtfvault_core::storage::crypto::CryptoConfig;
 use wtfvault_core::wow::addons::{scan_addons_dir, AddOnsScanResult};
 use wtfvault_core::wow::discovery::{
-    detect_wow_install_roots, discover_accounts, discover_flavors, AccountSummary, FlavorInfo,
+    discover_accounts, discover_flavors, discover_wow_installations, AccountSummary,
+    DetectedWowInstallation, FlavorInfo,
 };
 use wtfvault_core::{
     backup_account, compare_account_with_cloud, restore_account_from_cloud, BackupResult,
 };
 
+const ADDON_FILES: &[(&str, &str)] = &[
+    ("WTFVault.toc", include_str!("../../../addon/WTFVault/WTFVault.toc")),
+    ("WTFVault.lua", include_str!("../../../addon/WTFVault/WTFVault.lua")),
+    (
+        "WTFVault_Metadata.lua",
+        include_str!("../../../addon/WTFVault/WTFVault_Metadata.lua"),
+    ),
+    (
+        "WTFVault_Exports.lua",
+        include_str!("../../../addon/WTFVault/WTFVault_Exports.lua"),
+    ),
+    (
+        "WTFVault_UI.lua",
+        include_str!("../../../addon/WTFVault/WTFVault_UI.lua"),
+    ),
+];
+
 #[derive(Debug, Clone, Serialize)]
 pub struct AppBootstrapState {
     pub config: AppConfig,
     pub detected_wow_roots: Vec<PathBuf>,
+    pub detected_installations: Vec<DetectedWowInstallation>,
     pub flavors: Vec<FlavorInfo>,
     pub running_wow_process: Option<String>,
     pub cloud_auth: AuthStatus,
@@ -46,6 +68,9 @@ pub struct LuaInspectionResult {
 #[derive(Debug, Clone, Deserialize)]
 pub struct SettingsPatch {
     pub wow_root: Option<PathBuf>,
+    pub onboarding_completed: Option<bool>,
+    pub local_vault_dir: Option<PathBuf>,
+    pub clear_local_vault_dir: Option<bool>,
     pub addons_sync_mode: Option<AddOnsSyncMode>,
     pub default_config_restore_mode: Option<ConfigWtfRestoreMode>,
     pub auto_sync_enabled: Option<bool>,
@@ -60,12 +85,29 @@ fn map_err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
 }
 
+async fn resolve_provider(cfg: &AppConfig) -> Result<Box<dyn CloudProvider>, String> {
+    let gd = GoogleDriveProvider::new(cfg.google_drive.clone());
+    if matches!(gd.auth_status().await, Ok(s) if s.connected) {
+        return Ok(Box::new(gd));
+    }
+    if let Some(local_dir) = cfg.local_vault_dir.as_deref() {
+        let local = LocalDirProvider::new(local_dir).map_err(map_err)?;
+        return Ok(Box::new(local));
+    }
+    Ok(Box::new(gd))
+}
+
 #[tauri::command]
 pub async fn get_app_state(state: State<'_, Arc<AppState>>) -> Result<AppBootstrapState, String> {
     let (mut cfg, pass, _) = state.snapshot_context().await;
-    let detected = detect_wow_install_roots();
+    let detected_installations = discover_wow_installations(cfg.wow_root.as_deref());
+    let detected_wow_roots: Vec<PathBuf> = detected_installations
+        .iter()
+        .map(|i| i.path.clone())
+        .collect();
+
     if cfg.wow_root.is_none() {
-        if let Some(first) = detected.first() {
+        if let Some(first) = detected_wow_roots.first() {
             cfg.wow_root = Some(first.clone());
             state.save_config(cfg.clone()).await;
         }
@@ -78,7 +120,7 @@ pub async fn get_app_state(state: State<'_, Arc<AppState>>) -> Result<AppBootstr
         .unwrap_or_default();
 
     let running_wow_process = SysinfoProcessChecker.running_wow_process();
-    let provider = GoogleDriveProvider::new(cfg.google_drive.clone());
+    let provider = resolve_provider(&cfg).await?;
     let cloud_auth = provider.auth_status().await.unwrap_or(AuthStatus {
         connected: false,
         account_email: None,
@@ -93,12 +135,45 @@ pub async fn get_app_state(state: State<'_, Arc<AppState>>) -> Result<AppBootstr
     Ok(AppBootstrapState {
         e2ee_unlocked: pass.is_some(),
         config: cfg,
-        detected_wow_roots: detected,
+        detected_wow_roots,
+        detected_installations,
         flavors,
         running_wow_process,
         cloud_auth,
         cloud_quota,
     })
+}
+
+#[tauri::command]
+pub async fn detect_wow_installations(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<DetectedWowInstallation>, String> {
+    let cfg = state.config.lock().await.clone();
+    Ok(discover_wow_installations(cfg.wow_root.as_deref()))
+}
+
+#[tauri::command]
+pub async fn install_companion_addon(
+    wow_root: PathBuf,
+    flavor: String,
+) -> Result<PathBuf, String> {
+    let addon_dir = wow_root
+        .join(&flavor)
+        .join("Interface")
+        .join("AddOns")
+        .join("WTFVault");
+    std::fs::create_dir_all(&addon_dir).map_err(map_err)?;
+    for &(name, contents) in ADDON_FILES {
+        atomic_write_bytes(&addon_dir.join(name), contents.as_bytes()).map_err(map_err)?;
+    }
+    Ok(addon_dir)
+}
+
+#[tauri::command]
+pub async fn open_external_url(app: AppHandle, url: String) -> Result<(), String> {
+    app.opener()
+        .open_url(&url, None::<&str>)
+        .map_err(map_err)
 }
 
 #[tauri::command]
@@ -109,6 +184,14 @@ pub async fn update_settings(
     let mut cfg = state.config.lock().await.clone();
     if let Some(v) = patch.wow_root {
         cfg.wow_root = Some(v);
+    }
+    if let Some(v) = patch.onboarding_completed {
+        cfg.onboarding_completed = v;
+    }
+    if patch.clear_local_vault_dir == Some(true) {
+        cfg.local_vault_dir = None;
+    } else if let Some(v) = patch.local_vault_dir {
+        cfg.local_vault_dir = Some(v);
     }
     if let Some(v) = patch.addons_sync_mode {
         cfg.addons_sync_mode = v;
@@ -259,8 +342,8 @@ pub async fn compare_with_cloud(
         .wow_root
         .clone()
         .ok_or_else(|| "WoW installation path is not configured".to_string())?;
-    let provider = GoogleDriveProvider::new(cfg.google_drive.clone());
-    compare_account_with_cloud(&provider, &wow_root, &flavor, &account_id, &cfg)
+    let provider = resolve_provider(&cfg).await?;
+    compare_account_with_cloud(provider.as_ref(), &wow_root, &flavor, &account_id, &cfg)
         .await
         .map_err(map_err)
 }
@@ -277,12 +360,12 @@ pub async fn run_backup(
         .wow_root
         .clone()
         .ok_or_else(|| "WoW installation path is not configured".to_string())?;
-    let provider = GoogleDriveProvider::new(cfg.google_drive.clone());
+    let provider = resolve_provider(&cfg).await?;
     let crypto = pass
         .map(CryptoConfig::with_passphrase)
         .unwrap_or_else(CryptoConfig::none);
     let res = backup_account(
-        &provider,
+        provider.as_ref(),
         &wow_root,
         &flavor,
         &account_id,
@@ -326,12 +409,12 @@ pub async fn run_restore(
         .wow_root
         .clone()
         .ok_or_else(|| "WoW installation path is not configured".to_string())?;
-    let provider = GoogleDriveProvider::new(cfg.google_drive.clone());
+    let provider = resolve_provider(&cfg).await?;
     let crypto = pass
         .map(CryptoConfig::with_passphrase)
         .unwrap_or_else(CryptoConfig::none);
     let receipt = restore_account_from_cloud(
-        &provider,
+        provider.as_ref(),
         &wow_root,
         &flavor,
         &account_id,

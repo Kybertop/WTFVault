@@ -3,7 +3,7 @@ use crate::error::Result;
 use crate::lua_parser::parser::{parse_saved_variables, LuaValue};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 pub const KNOWN_FLAVORS: &[(&str, &str)] = &[
@@ -21,6 +21,15 @@ pub struct FlavorInfo {
     pub display_name: String,
     pub path: PathBuf,
     pub account_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DetectedWowInstallation {
+    pub path: PathBuf,
+    pub source: String,
+    pub flavors: Vec<FlavorInfo>,
+    pub total_accounts: usize,
+    pub companion_addon_installed: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -75,18 +84,201 @@ pub fn is_excluded_wtf_file(path: &Path) -> bool {
     lower.ends_with(".lua.bak") || lower == "cache.md5" || lower.ends_with(".tmp")
 }
 
-pub fn detect_wow_install_roots() -> Vec<PathBuf> {
-    let candidates = [
-        r"C:Program Files (x86)World of Warcraft",
-        r"C:Program FilesWorld of Warcraft",
-        r"D:World of Warcraft",
-        r"D:GamesWorld of Warcraft",
-        r"E:World of Warcraft",
+pub fn is_companion_addon_installed(flavor_path: &Path) -> bool {
+    flavor_path
+        .join("Interface")
+        .join("AddOns")
+        .join("WTFVault")
+        .join("WTFVault.toc")
+        .is_file()
+}
+
+fn normalize_wow_root_candidate(raw: &Path) -> PathBuf {
+    let trimmed = raw
+        .to_string_lossy()
+        .trim()
+        .trim_matches('"')
+        .trim_end_matches(['\\', '/'])
+        .to_string();
+    let p = PathBuf::from(trimmed);
+    if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+        if KNOWN_FLAVORS.iter().any(|(f, _)| f.eq_ignore_ascii_case(name)) {
+            if let Some(parent) = p.parent() {
+                return parent.to_path_buf();
+            }
+        }
+    }
+    p
+}
+
+#[cfg(target_os = "windows")]
+fn query_windows_registry_wow_paths() -> Vec<PathBuf> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let keys = [
+        r"HKLM\SOFTWARE\WOW6432Node\Blizzard Entertainment\World of Warcraft",
+        r"HKLM\SOFTWARE\Blizzard Entertainment\World of Warcraft",
     ];
-    candidates
-        .iter()
-        .map(PathBuf::from)
-        .filter(|p| p.is_dir())
+    let mut found = Vec::new();
+    for key in keys {
+        let output = std::process::Command::new("reg")
+            .args(["query", key, "/v", "InstallPath"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+        if let Ok(out) = output {
+            if out.status.success() {
+                let text = String::from_utf8_lossy(&out.stdout);
+                for line in text.lines() {
+                    if let Some(idx) = line.find("REG_SZ") {
+                        let val = line[idx + "REG_SZ".len()..].trim();
+                        if !val.is_empty() {
+                            found.push(normalize_wow_root_candidate(Path::new(val)));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    found
+}
+
+#[cfg(not(target_os = "windows"))]
+fn query_windows_registry_wow_paths() -> Vec<PathBuf> {
+    Vec::new()
+}
+
+fn collect_json_paths(val: &serde_json::Value, out: &mut Vec<PathBuf>) {
+    match val {
+        serde_json::Value::String(s) => {
+            if s.to_ascii_lowercase().contains("world of warcraft") {
+                out.push(normalize_wow_root_candidate(Path::new(s)));
+            } else if s.ends_with("\\Games") || s.ends_with("/Games") || s.ends_with("Program Files (x86)") {
+                out.push(PathBuf::from(s).join("World of Warcraft"));
+            }
+        }
+        serde_json::Value::Array(arr) => {
+            for item in arr {
+                collect_json_paths(item, out);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for (k, v) in map {
+                if k == "DefaultPath" {
+                    if let Some(s) = v.as_str() {
+                        out.push(PathBuf::from(s).join("World of Warcraft"));
+                    }
+                }
+                collect_json_paths(v, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn query_battlenet_config_paths() -> Vec<PathBuf> {
+    let Ok(appdata) = std::env::var("APPDATA") else {
+        return Vec::new();
+    };
+    let cfg_path = PathBuf::from(appdata)
+        .join("Battle.net")
+        .join("Battle.net.config");
+    let Ok(raw) = std::fs::read_to_string(&cfg_path) else {
+        return Vec::new();
+    };
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    collect_json_paths(&json, &mut found);
+    found
+}
+
+fn scan_windows_drive_candidates() -> Vec<PathBuf> {
+    let suffixes = [
+        r"Program Files (x86)\World of Warcraft",
+        r"Program Files\World of Warcraft",
+        r"Games\World of Warcraft",
+        r"World of Warcraft",
+        r"Blizzard\World of Warcraft",
+        r"Battle.net\World of Warcraft",
+    ];
+    let mut out = Vec::new();
+    for letter in b'C'..=b'Z' {
+        let drive = format!("{}:\\", letter as char);
+        let drive_path = PathBuf::from(&drive);
+        if !drive_path.exists() {
+            continue;
+        }
+        for suf in &suffixes {
+            let p = drive_path.join(suf);
+            if p.is_dir() {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
+pub fn discover_wow_installations_from_candidates(
+    candidates: Vec<(PathBuf, &'static str)>,
+) -> Vec<DetectedWowInstallation> {
+    let mut seen = HashSet::new();
+    let mut results = Vec::new();
+
+    for (raw_path, source) in candidates {
+        let path = normalize_wow_root_candidate(&raw_path);
+        if !path.is_dir() {
+            continue;
+        }
+        let canonical = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        let dedup_key = canonical.to_string_lossy().to_ascii_lowercase();
+        if !seen.insert(dedup_key) {
+            continue;
+        }
+        let flavors = discover_flavors(&path);
+        if flavors.is_empty() {
+            continue;
+        }
+        let total_accounts = flavors.iter().map(|f| f.account_count).sum();
+        let companion_addon_installed = flavors
+            .iter()
+            .any(|f| is_companion_addon_installed(&f.path));
+        results.push(DetectedWowInstallation {
+            path,
+            source: source.to_string(),
+            flavors,
+            total_accounts,
+            companion_addon_installed,
+        });
+    }
+
+    results
+}
+
+pub fn discover_wow_installations(
+    configured_root: Option<&Path>,
+) -> Vec<DetectedWowInstallation> {
+    let mut candidates: Vec<(PathBuf, &'static str)> = Vec::new();
+    if let Some(cfg) = configured_root {
+        candidates.push((cfg.to_path_buf(), "configured"));
+    }
+    for p in query_windows_registry_wow_paths() {
+        candidates.push((p, "registry"));
+    }
+    for p in query_battlenet_config_paths() {
+        candidates.push((p, "battlenet_config"));
+    }
+    for p in scan_windows_drive_candidates() {
+        candidates.push((p, "drive_scan"));
+    }
+    discover_wow_installations_from_candidates(candidates)
+}
+
+pub fn detect_wow_install_roots() -> Vec<PathBuf> {
+    discover_wow_installations(None)
+        .into_iter()
+        .map(|i| i.path)
         .collect()
 }
 
@@ -306,4 +498,35 @@ pub fn discover_accounts(
 
     accounts.sort_by(|a, b| a.account_id.cmp(&b.account_id));
     Ok(accounts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn discovers_and_deduplicates_wow_roots_with_addon_status() {
+        let dir = tempdir().unwrap();
+        let wow1 = dir.path().join("WoW1");
+        std::fs::create_dir_all(wow1.join("_retail_/WTF/Account/111#1")).unwrap();
+        std::fs::create_dir_all(wow1.join("_retail_/Interface/AddOns/WTFVault")).unwrap();
+        std::fs::write(wow1.join("_retail_/Interface/AddOns/WTFVault/WTFVault.toc"), "## Interface: 120107").unwrap();
+
+        let wow2 = dir.path().join("WoW2");
+        std::fs::create_dir_all(wow2.join("_retail_/WTF/Account/222#1")).unwrap();
+
+        let found = discover_wow_installations_from_candidates(vec![
+            (wow1.join("_retail_"), "registry"),
+            (wow1.clone(), "drive_scan"),
+            (wow2.clone(), "battlenet_config"),
+        ]);
+
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].source, "registry");
+        assert!(found[0].companion_addon_installed);
+        assert_eq!(found[0].total_accounts, 1);
+        assert_eq!(found[1].source, "battlenet_config");
+        assert!(!found[1].companion_addon_installed);
+    }
 }

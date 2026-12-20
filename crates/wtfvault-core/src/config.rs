@@ -39,8 +39,12 @@ pub struct GoogleDriveSettings {
 
 impl Default for GoogleDriveSettings {
     fn default() -> Self {
+        let default_cid = option_env!("WTFVAULT_GOOGLE_CLIENT_ID")
+            .map(String::from)
+            .or_else(|| std::env::var("WTFVAULT_GOOGLE_CLIENT_ID").ok())
+            .unwrap_or_default();
         Self {
-            client_id: String::new(),
+            client_id: default_cid,
             client_secret: None,
             use_app_data_folder: false,
         }
@@ -52,6 +56,10 @@ pub struct AppConfig {
     pub machine_id: String,
     pub machine_name: String,
     pub wow_root: Option<PathBuf>,
+    #[serde(default)]
+    pub onboarding_completed: bool,
+    #[serde(default)]
+    pub local_vault_dir: Option<PathBuf>,
     pub addons_sync_mode: AddOnsSyncMode,
     pub default_config_restore_mode: ConfigWtfRestoreMode,
     pub auto_sync_enabled: bool,
@@ -74,6 +82,8 @@ impl Default for AppConfig {
             machine_id: uuid::Uuid::new_v4().to_string(),
             machine_name: host,
             wow_root: None,
+            onboarding_completed: false,
+            local_vault_dir: None,
             addons_sync_mode: AddOnsSyncMode::Hybrid,
             default_config_restore_mode: ConfigWtfRestoreMode::PortableOnly,
             auto_sync_enabled: true,
@@ -140,5 +150,26 @@ pub fn default_data_dir() -> PathBuf {
         proj.data_local_dir().to_path_buf()
     } else {
         std::env::temp_dir().join("WTFVault")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn onboarding_flag_defaults_false_and_persists() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let mut cfg = AppConfig::load_or_default(&path).unwrap();
+        assert!(!cfg.onboarding_completed);
+        cfg.onboarding_completed = true;
+        cfg.local_vault_dir = Some(dir.path().join("vault"));
+        cfg.save(&path).unwrap();
+
+        let reloaded = AppConfig::load_or_default(&path).unwrap();
+        assert!(reloaded.onboarding_completed);
+        assert_eq!(reloaded.local_vault_dir, Some(dir.path().join("vault")));
     }
 }

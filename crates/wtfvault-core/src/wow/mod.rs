@@ -9,7 +9,7 @@ pub use config_wtf::{
     BLIZZARD_SYNC_CVARS,
 };
 pub use discovery::{
-    detect_wow_install_roots, discover_accounts, discover_flavors, is_excluded_wtf_file,
-    AccountSummary, CharacterSummary, CompanionIntegrity, FlavorInfo, SavedVarFileInfo,
-    KNOWN_FLAVORS,
+    detect_wow_install_roots, discover_accounts, discover_flavors, discover_wow_installations,
+    is_companion_addon_installed, is_excluded_wtf_file, AccountSummary, CharacterSummary,
+    CompanionIntegrity, DetectedWowInstallation, FlavorInfo, SavedVarFileInfo, KNOWN_FLAVORS,
 };
