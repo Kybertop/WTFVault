@@ -7,8 +7,11 @@
     MainCharacterRef,
   } from "../lib/types";
   import {
+    buildBlizzardArmoryUrl,
+    buildRaiderIoUrl,
     copyCharacterSettings,
     deleteGhostCharacters,
+    openExternalUrl,
     setMainCharacterTemplate,
   } from "../lib/api";
   import { classColor, formatBytes, formatGold } from "../lib/format";
@@ -26,6 +29,7 @@
     onBackupNow,
     onOpenCompare,
     onOpenTreeFile,
+    onOpenArmory,
   }: {
     account: AccountSummary | null;
     addonsScan: AddOnsScanResult | null;
@@ -39,6 +43,7 @@
     onBackupNow: () => void;
     onOpenCompare: () => void;
     onOpenTreeFile: (relPath: string) => void;
+    onOpenArmory?: (region: string, realm: string, name: string) => void;
   } = $props();
 
   type CharSortKey = "realm" | "name" | "level" | "ilvl" | "gold" | "class" | "faction" | "inactive";
@@ -476,6 +481,14 @@
             <span>Group by Realm</span>
           </label>
 
+          {#if onOpenArmory}
+            <button
+              onclick={() => onOpenArmory("eu", account.characters[0]?.realm ?? "", account.characters[0]?.name ?? "")}
+              class="px-3 py-1 rounded-md bg-[#5B8DEF]/15 hover:bg-[#5B8DEF]/25 border border-[#5B8DEF]/35 text-[#5B8DEF] font-medium"
+            >
+              Armory Lookup
+            </button>
+          {/if}
           {#if account.characters.length >= 2}
             <button
               disabled={wowRunning || copyBusy}
@@ -582,7 +595,35 @@
                       <span class="text-[#5A6170] ml-auto">{formatBytes(ch.folder_bytes)}</span>
                     </div>
 
-                    <div class="pt-2 border-t border-white/[0.05] flex items-center justify-between gap-2 text-[11px]">
+                    <div class="pt-2 border-t border-white/[0.05] flex items-center justify-between gap-1.5 text-[11px]">
+                      {#if onOpenArmory}
+                        <button
+                          onclick={() => onOpenArmory("eu", ch.realm, ch.name)}
+                          class="px-2 py-0.5 rounded bg-[#5B8DEF]/15 hover:bg-[#5B8DEF]/25 border border-[#5B8DEF]/30 text-[#5B8DEF] font-medium"
+                          title="Open in-app Armory & 3D character preview"
+                        >
+                          Armory 3D
+                        </button>
+                      {/if}
+                      <div class="flex items-center gap-1">
+                        <button
+                          onclick={() => openExternalUrl(buildBlizzardArmoryUrl("eu", ch.realm, ch.name))}
+                          class="px-1.5 py-0.5 rounded bg-[#111318] hover:bg-[#1D212B] border border-white/[0.07] text-[10.5px] text-[#8E95A5] hover:text-[#EDEFF5]"
+                          title="Open on Blizzard Armory"
+                        >
+                          Blizzard
+                        </button>
+                        <button
+                          onclick={() => openExternalUrl(buildRaiderIoUrl("eu", ch.realm, ch.name))}
+                          class="px-1.5 py-0.5 rounded bg-[#111318] hover:bg-[#1D212B] border border-white/[0.07] text-[10.5px] text-[#8E95A5] hover:text-[#EDEFF5]"
+                          title="Open on Raider.IO"
+                        >
+                          RIO
+                        </button>
+                      </div>
+                    </div>
+
+                    <div class="pt-1.5 border-t border-white/[0.04] flex items-center justify-between gap-2 text-[11px]">
                       <button
                         disabled={copyBusy}
                         onclick={() => handleSetMainTemplate(ch, true)}
@@ -652,7 +693,35 @@
                 <span class="text-[#5A6170] ml-auto">{formatBytes(ch.folder_bytes)}</span>
               </div>
 
-              <div class="pt-2 border-t border-white/[0.05] flex items-center justify-between gap-2 text-[11px]">
+              <div class="pt-2 border-t border-white/[0.05] flex items-center justify-between gap-1.5 text-[11px]">
+                {#if onOpenArmory}
+                  <button
+                    onclick={() => onOpenArmory("eu", ch.realm, ch.name)}
+                    class="px-2 py-0.5 rounded bg-[#5B8DEF]/15 hover:bg-[#5B8DEF]/25 border border-[#5B8DEF]/30 text-[#5B8DEF] font-medium"
+                    title="Open in-app Armory & 3D character preview"
+                  >
+                    Armory 3D
+                  </button>
+                {/if}
+                <div class="flex items-center gap-1">
+                  <button
+                    onclick={() => openExternalUrl(buildBlizzardArmoryUrl("eu", ch.realm, ch.name))}
+                    class="px-1.5 py-0.5 rounded bg-[#111318] hover:bg-[#1D212B] border border-white/[0.07] text-[10.5px] text-[#8E95A5] hover:text-[#EDEFF5]"
+                    title="Open on Blizzard Armory"
+                  >
+                    Blizzard
+                  </button>
+                  <button
+                    onclick={() => openExternalUrl(buildRaiderIoUrl("eu", ch.realm, ch.name))}
+                    class="px-1.5 py-0.5 rounded bg-[#111318] hover:bg-[#1D212B] border border-white/[0.07] text-[10.5px] text-[#8E95A5] hover:text-[#EDEFF5]"
+                    title="Open on Raider.IO"
+                  >
+                    RIO
+                  </button>
+                </div>
+              </div>
+
+              <div class="pt-1.5 border-t border-white/[0.04] flex items-center justify-between gap-2 text-[11px]">
                 <button
                   disabled={copyBusy}
                   onclick={() => handleSetMainTemplate(ch, true)}

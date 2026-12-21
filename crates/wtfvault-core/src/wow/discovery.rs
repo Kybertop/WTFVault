@@ -793,3 +793,133 @@ mod tests {
         assert!(!twink.seen_by_addon);
     }
 }
+
+/// Read live Armory enrichment data (raceId, sexId, achievementPoints, collectedMountIds,
+/// knownTitles, currentTitle, equippedTransmog) from Companion Addon v0.2.3+ WTFVault.lua.
+pub fn read_companion_armory_data(
+    wow_root: &Path,
+    realm: &str,
+    char_name: &str,
+) -> Option<crate::armory::types::LocalCompanionArmoryData> {
+    use crate::armory::types::{LocalCompanionArmoryData, LocalTitleEntry, LocalTransmogSlot};
+    use std::collections::HashMap;
+
+    let target_key = char_lookup_key(realm, char_name);
+    let accounts_dir = wow_root.join("_retail_").join("WTF").join("Account");
+    let entries = std::fs::read_dir(&accounts_dir).ok()?;
+
+    for entry in entries.flatten() {
+        let acc_path = entry.path();
+        if !acc_path.is_dir() {
+            continue;
+        }
+        let db_path = acc_path.join("SavedVariables").join("WTFVault.lua");
+        let Ok(raw_bytes) = std::fs::read(&db_path) else {
+            continue;
+        };
+        let raw = String::from_utf8_lossy(&raw_bytes);
+        let Ok(parsed) = parse_saved_variables(&raw) else {
+            continue;
+        };
+        let Some(LuaValue::Table(db)) = parsed.get("WTFVaultDB") else {
+            continue;
+        };
+
+        let mut account_mounts: Vec<u32> = Vec::new();
+        let mut account_mount_count: Option<u32> = None;
+        if let Some(col) = db.get_table("accountCollections") {
+            account_mount_count = col.get_number("mountCount").map(|n| n as u32);
+            if let Some(m_tbl) = col.get_table("collectedMountIds") {
+                for v in &m_tbl.array {
+                    if let LuaValue::Number(n) = v {
+                        account_mounts.push(*n as u32);
+                    }
+                }
+                for v in m_tbl.map.values() {
+                    if let LuaValue::Number(n) = v {
+                        account_mounts.push(*n as u32);
+                    }
+                }
+            }
+        }
+
+        let Some(chars_tbl) = db.get_table("characters") else {
+            continue;
+        };
+        for val in chars_tbl.map.values() {
+            let LuaValue::Table(ct) = val else { continue };
+            let name = ct.get_str("name").unwrap_or_default();
+            let r = ct
+                .get_str("realm")
+                .filter(|s| !s.is_empty())
+                .or_else(|| ct.get_str("normalizedRealm"))
+                .unwrap_or_default();
+            if name.is_empty() || r.is_empty() {
+                continue;
+            }
+            if char_lookup_key(r, name) != target_key {
+                continue;
+            }
+
+            let race_id = ct.get_number("raceId").map(|n| n as u32).filter(|&v| v > 0);
+            let sex_id = ct.get_number("sexId").map(|n| n as u32).filter(|&v| v > 0);
+            let achievement_points = ct
+                .get_number("achievementPoints")
+                .map(|n| n as u32)
+                .filter(|&v| v > 0);
+            let mount_count = ct
+                .get_number("mountCount")
+                .map(|n| n as u32)
+                .or(account_mount_count);
+            let current_title = ct.get_str("currentTitle").map(String::from);
+
+            let mut known_titles: Vec<LocalTitleEntry> = Vec::new();
+            if let Some(t_tbl) = ct.get_table("knownTitles") {
+                for v in t_tbl.array.iter().chain(t_tbl.map.values()) {
+                    if let LuaValue::Table(te) = v {
+                        let id = te.get_number("id").unwrap_or(0.0) as u32;
+                        if let Some(tn) = te.get_str("name") {
+                            if !tn.trim().is_empty() {
+                                known_titles.push(LocalTitleEntry {
+                                    id,
+                                    name: tn.trim().to_string(),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+
+            let mut equipped_transmog: HashMap<u32, LocalTransmogSlot> = HashMap::new();
+            if let Some(eq_tbl) = ct.get_table("equippedTransmog") {
+                for (k, v) in &eq_tbl.map {
+                    let Ok(slot_id) = k.parse::<u32>() else { continue };
+                    if let LuaValue::Table(se) = v {
+                        equipped_transmog.insert(
+                            slot_id,
+                            LocalTransmogSlot {
+                                item_id: se.get_number("itemID").unwrap_or(0.0) as u32,
+                                source_id: se.get_number("sourceID").unwrap_or(0.0) as u32,
+                                hidden: se.get_bool("hidden").unwrap_or(false),
+                                equip_loc: se.get_str("equipLoc").unwrap_or("").to_string(),
+                            },
+                        );
+                    }
+                }
+            }
+
+            return Some(LocalCompanionArmoryData {
+                race_id,
+                sex_id,
+                achievement_points,
+                mount_count,
+                collected_mount_ids: account_mounts,
+                current_title,
+                known_titles,
+                equipped_transmog,
+            });
+        }
+    }
+
+    None
+}

@@ -19,6 +19,9 @@ import type {
   SyncDiff,
   ChangelogRelease,
   UpdateInfo,
+  ArmoryProfile,
+  RealmInfo,
+  NameCheckResult,
 } from "./types";
 
 export function isTauriRuntime(): boolean {
@@ -371,4 +374,57 @@ export async function getChangelog(): Promise<ChangelogRelease[]> {
 export async function syncCloudSettings(): Promise<boolean> {
   if (!isTauriRuntime()) return false;
   return invoke<boolean>("sync_cloud_settings");
+}
+
+
+export function toRealmSlug(realm: string): string {
+  return realm
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/['’`]/g, "")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+export function buildBlizzardArmoryUrl(region: string, realm: string, name: string): string {
+  const r = region.toLowerCase() === "us" ? "us" : "eu";
+  const locale = r === "us" ? "en-us" : "en-gb";
+  return `https://worldofwarcraft.blizzard.com/${locale}/character/${r}/${toRealmSlug(realm)}/${encodeURIComponent(name.toLowerCase())}`;
+}
+
+export function buildRaiderIoUrl(region: string, realm: string, name: string): string {
+  const r = region.toLowerCase() === "us" ? "us" : "eu";
+  return `https://raider.io/characters/${r}/${toRealmSlug(realm)}/${encodeURIComponent(name)}`;
+}
+
+export async function getArmoryProfile(
+  region: string,
+  realm: string,
+  name: string,
+  forceRefresh = false
+): Promise<ArmoryProfile> {
+  return invoke<ArmoryProfile>("get_armory_profile", {
+    region,
+    realm,
+    name,
+    forceRefresh,
+  });
+}
+
+export async function listWowRealms(region: string): Promise<RealmInfo[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<RealmInfo[]>("list_wow_realms", { region });
+}
+
+export async function checkCharacterNameRealms(
+  region: string,
+  name: string,
+  realms: RealmInfo[]
+): Promise<NameCheckResult[]> {
+  return invoke<NameCheckResult[]>("check_character_name_realms_cmd", {
+    region,
+    name,
+    realms,
+  });
 }

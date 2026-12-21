@@ -962,3 +962,57 @@ pub async fn sync_cloud_settings(state: State<'_, Arc<AppState>>) -> Result<bool
     }
     Ok(merged)
 }
+
+
+#[tauri::command]
+pub async fn get_armory_profile(
+    state: State<'_, Arc<AppState>>,
+    region: String,
+    realm: String,
+    name: String,
+    force_refresh: Option<bool>,
+) -> Result<wtfvault_core::armory::types::ArmoryProfile, String> {
+    let cfg = state.config.lock().await.clone();
+    let local_data = cfg.wow_root.as_deref().and_then(|root| {
+        wtfvault_core::wow::discovery::read_companion_armory_data(
+            std::path::Path::new(root),
+            &realm,
+            &name,
+        )
+    });
+    let cache_dir = state.data_dir.join("cache");
+    wtfvault_core::armory::fetch_armory_profile(
+        &region,
+        &realm,
+        &name,
+        &cache_dir,
+        local_data,
+        force_refresh.unwrap_or(false),
+    )
+    .await
+    .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn list_wow_realms(region: String) -> Vec<wtfvault_core::armory::realms_data::RealmInfo> {
+    wtfvault_core::armory::realms_data::list_realms_for_region(&region)
+}
+
+#[tauri::command]
+pub async fn check_character_name_realms_cmd(
+    app: AppHandle,
+    region: String,
+    name: String,
+    realms: Vec<wtfvault_core::armory::realms_data::RealmInfo>,
+) -> Result<Vec<wtfvault_core::armory::types::NameCheckResult>, String> {
+    let app_emit = app.clone();
+    wtfvault_core::armory::name_check::check_character_name_realms(
+        &region,
+        &name,
+        realms,
+        move |res| {
+            let _ = app_emit.emit("name-check-result", res);
+        },
+    )
+    .await
+}

@@ -7,6 +7,19 @@
 
   const OFFLINE_FALLBACK: ChangelogRelease[] = [
     {
+      tag_name: "v0.3.4",
+      version: "0.3.4",
+      name: "WTFVault v0.3.4",
+      published_at: "2026-12-21T10:00:00Z",
+      html_url: "https://github.com/Kybertop/WTFVault/releases/tag/v0.3.4",
+      body: [
+        "- Added Interactive 3D Character Preview (ZamModelViewer via Tauri zam:// local disk-cached proxy, Wago.tools DB2 displayId resolver, and full Retail Midnight 12.1.7 race table including Dracthyr, Earthen, and Haranir).",
+        "- Added Full Character Armory Profile modal with manual EU/US lookup, equipped gear, Raider.IO Mythic+ & Raid progression grouped by expansion (Legion through Midnight), achievement points, rarest mounts (MountsRarity), and rarest titles.",
+        "- Added Character Name Availability Checker across My Realms, Popular EU/US, or all 268 EU / 246 US official Retail realms with live two-stage Raider.IO + Blizzard Armory checks and 1-click Inspect in 3D.",
+        "- Upgraded Companion Addon to v0.2.3 (Midnight 12.1.7) to capture live equipped transmog, race/sex, achievement points, collected mounts, and known titles.",
+      ].join("\n"),
+    },
+    {
       tag_name: "v0.3.3",
       version: "0.3.3",
       name: "WTFVault v0.3.3",

@@ -2,7 +2,7 @@
   import type { AccountSummary, AccountSyncState, AuthStatus, CloudProviderKind, StorageQuota } from "../lib/types";
   import { formatBytes } from "../lib/format";
 
-  export type NavView = "overview" | "addons" | "tree" | "rollbacks" | "settings" | "changelog";
+  export type NavView = "overview" | "addons" | "tree" | "namecheck" | "rollbacks" | "settings" | "changelog";
 
   let {
     accounts = [],
@@ -95,6 +95,21 @@
             <path d="M2 12l10 5 10-5" />
           </svg>
           <span>Installed AddOns</span>
+        </button>
+
+
+        <button
+          onclick={() => onSelectView("namecheck")}
+          class="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-md text-[13px] text-left {activeView === 'namecheck'
+            ? 'bg-[#1D212B] text-[#EDEFF5] font-medium'
+            : 'text-[#8E95A5] hover:text-[#EDEFF5] hover:bg-[#161920]'}"
+        >
+          <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+            <circle cx="11" cy="11" r="7" />
+            <path d="M21 21l-4.35-4.35" />
+            <path d="M8.5 11.5l1.7 1.7 3.3-3.4" />
+          </svg>
+          <span>Name Check</span>
         </button>
 
         <button

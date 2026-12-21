@@ -3,7 +3,7 @@ resolver = "3"
 
 [package]
 name = "wtfvault-app"
-version = "0.3.3"
+version = "0.3.4"
 edition = "2021"
 rust-version = "1.85"
 authors = ["Kybertop"]

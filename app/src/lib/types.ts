@@ -334,3 +334,168 @@ export interface ChangelogRelease {
   html_url: string;
   body: string;
 }
+
+
+export interface MythicPlusRankBucket {
+  world: number;
+  region: number;
+  realm: number;
+}
+
+export interface MythicPlusRanks {
+  overall: MythicPlusRankBucket | null;
+  class_rank: MythicPlusRankBucket | null;
+  tank: MythicPlusRankBucket | null;
+  healer: MythicPlusRankBucket | null;
+  dps: MythicPlusRankBucket | null;
+}
+
+export interface MythicPlusRun {
+  dungeon: string;
+  short_name: string;
+  mythic_level: number;
+  completed_at: string | null;
+  clear_time_ms: number;
+  par_time_ms: number;
+  num_keystone_upgrades: number;
+  score: number;
+  icon_url: string | null;
+  url: string | null;
+}
+
+export interface SeasonScore {
+  slug: string;
+  label: string;
+  score: number;
+  color: string;
+  tank: number;
+  healer: number;
+  dps: number;
+}
+
+export interface RaidProgress {
+  slug: string;
+  name: string;
+  summary: string;
+  total_bosses: number;
+  normal_killed: number;
+  heroic_killed: number;
+  mythic_killed: number;
+}
+
+export interface ExpansionHistory {
+  expansion_id: number;
+  expansion_name: string;
+  mp_seasons: SeasonScore[];
+  raids: RaidProgress[];
+}
+
+export interface GearSlot {
+  slot: string;
+  item_id: number;
+  name: string;
+  item_level: number;
+  item_quality: number;
+  icon: string | null;
+  transmog_item_id: number | null;
+  modified_appearance_id: number | null;
+  inventory_type: string | null;
+  enchants: string[];
+  gems: string[];
+}
+
+export interface RareMount {
+  mount_id: number;
+  name: string;
+  rarity_percent: number;
+  render_url: string | null;
+}
+
+export interface RareTitle {
+  title_id: number;
+  name: string;
+  rarity_percent: number;
+  tier: string;
+  category: string;
+}
+
+export interface Character3DConfig {
+  chr_model_id: number;
+  race_id: number;
+  gender_id: number;
+  class_id: number;
+  items: [number, number][];
+  render_main_raw_url: string | null;
+  render_bg_url: string | null;
+  avatar_url: string | null;
+  armory_url: string;
+  source: string;
+}
+
+export interface ArmoryProfile {
+  region: string;
+  realm: string;
+  realm_slug: string;
+  name: string;
+  level: number | null;
+  race: string;
+  race_id: number | null;
+  class_name: string;
+  class_id: number | null;
+  active_spec: string;
+  active_role: string;
+  faction: string;
+  gender: string;
+  gender_id: number | null;
+  guild_name: string | null;
+  guild_realm: string | null;
+  item_level_equipped: number | null;
+  item_level_total: number | null;
+  achievement_points: number | null;
+  avatar_url: string | null;
+  main_render_url: string | null;
+  render_bg_url: string | null;
+  armory_url: string;
+  raiderio_url: string;
+  wowhead_dressing_room_url: string;
+  last_crawled_at: string | null;
+  current_mp_score: number;
+  current_mp_color: string;
+  mp_ranks: MythicPlusRanks | null;
+  mp_best_runs: MythicPlusRun[];
+  expansion_history: ExpansionHistory[];
+  gear: GearSlot[];
+  mounts_collected: number | null;
+  rarest_mounts: RareMount[];
+  titles_count: number | null;
+  current_title: string | null;
+  rarest_titles: RareTitle[];
+  companion_enriched: boolean;
+  model_3d: Character3DConfig | null;
+}
+
+export interface RealmInfo {
+  name: string;
+  slug: string;
+  region: string;
+  popular: boolean;
+}
+
+export type NameAvailability = "taken" | "likely_available" | "error";
+
+export interface NameCheckResult {
+  region: string;
+  realm_name: string;
+  realm_slug: string;
+  name: string;
+  status: NameAvailability;
+  source: string;
+  character_class: string | null;
+  character_race: string | null;
+  character_level: number | null;
+  guild: string | null;
+  armory_url: string;
+  raiderio_url: string;
+  latency_ms: number;
+  error_message: string | null;
+}

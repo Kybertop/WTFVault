@@ -39,6 +39,8 @@
   import RollbacksView from "./components/RollbacksView.svelte";
   import SettingsView from "./components/SettingsView.svelte";
   import ChangelogView from "./components/ChangelogView.svelte";
+  import ArmoryModal from "./components/ArmoryModal.svelte";
+  import NameCheckView from "./components/NameCheckView.svelte";
   import PopoutView from "./components/PopoutView.svelte";
   import OnboardingWizard from "./components/OnboardingWizard.svelte";
 
@@ -54,6 +56,7 @@
   let rollbacks = $state<RollbackReceipt[]>([]);
   let initialTreeRelPath = $state<string | null>(null);
   let activeDiff = $state<SyncDiff | null>(null);
+  let armoryTarget = $state<{ region: string; realm: string; name: string } | null>(null);
   let busy = $state(false);
   let refreshing = $state(false);
   let startupSettingsPulled = false;
@@ -479,6 +482,9 @@
                 initialTreeRelPath = rel;
                 activeView = "tree";
               }}
+              onOpenArmory={(region, realm, name) => {
+                armoryTarget = { region, realm, name };
+              }}
             />
           {:else if activeView === "addons"}
             <AddonsView
@@ -495,6 +501,13 @@
               initialRelPath={initialTreeRelPath}
               wowRunning={Boolean(bootstrap.running_wow_process)}
               onMutated={refreshAll}
+            />
+          {:else if activeView === "namecheck"}
+            <NameCheckView
+              {accounts}
+              onInspectCharacter={(region, realm, name) => {
+                armoryTarget = { region, realm, name };
+              }}
             />
           {:else if activeView === "rollbacks"}
             <RollbacksView
@@ -560,6 +573,15 @@
           showWizard = false;
           await refreshAll();
         }}
+      />
+    {/if}
+
+    {#if armoryTarget}
+      <ArmoryModal
+        initialRegion={armoryTarget.region}
+        initialRealm={armoryTarget.realm}
+        initialName={armoryTarget.name}
+        onClose={() => (armoryTarget = null)}
       />
     {/if}
 

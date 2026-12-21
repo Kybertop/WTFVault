@@ -1,4 +1,5 @@
 mod commands;
+mod model_proxy;
 mod daemon;
 mod tray;
 
@@ -76,7 +77,11 @@ pub fn run() {
     let _ = tracing_subscriber::fmt::try_init();
     let app_state = Arc::new(AppState::new());
 
+    let zam_cache_dir = app_state.data_dir.join("cache");
     let app = tauri::Builder::default()
+        .register_asynchronous_uri_scheme_protocol("zam", move |_ctx, request, responder| {
+            model_proxy::handle_zam_request(zam_cache_dir.clone(), request, responder);
+        })
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_autostart::init(
@@ -116,6 +121,9 @@ pub fn run() {
             commands::install_update_and_relaunch,
             commands::get_changelog,
             commands::sync_cloud_settings,
+            commands::get_armory_profile,
+            commands::list_wow_realms,
+            commands::check_character_name_realms_cmd,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();

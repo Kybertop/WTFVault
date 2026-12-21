@@ -1,6 +1,6 @@
 local ADDON_NAME, ns = ...
 
-local ADDON_VERSION = "0.2.2"
+local ADDON_VERSION = "0.2.3"
 local SCHEMA_VERSION = 2
 
 local SYNC_CVARS = {
@@ -23,6 +23,9 @@ local function EnsureTables()
     end
     if type(WTFVaultDB.characters) ~= "table" then
         WTFVaultDB.characters = {}
+    end
+    if type(WTFVaultDB.accountCollections) ~= "table" then
+        WTFVaultDB.accountCollections = {}
     end
     if type(WTFVaultDB.addons) ~= "table" then
         WTFVaultDB.addons = {}
