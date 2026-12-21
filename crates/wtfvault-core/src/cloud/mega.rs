@@ -521,4 +521,29 @@ mod tests {
         assert_eq!(mdirs, vec!["WTFVault", "snapshots", "_retail_", "123#1"]);
         assert_eq!(mname, "20261220T170000Z.manifest.json.zst");
     }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn persists_and_reloads_mega_credentials_via_os_keyring() {
+        let test_account = "mega_credentials_unit_test";
+        let creds = StoredMegaCredentials {
+            email: "test@example.com".into(),
+            password: "s3cr3t-password".into(),
+            session: Some("serialized-session-token".into()),
+            display_name: Some("Kayle".into()),
+        };
+        let raw = serde_json::to_string(&creds).unwrap();
+        let writer = keyring::Entry::new(KEYRING_SERVICE, test_account).unwrap();
+        writer.set_password(&raw).unwrap();
+
+        let reader = keyring::Entry::new(KEYRING_SERVICE, test_account).unwrap();
+        let loaded_raw = reader.get_password().unwrap();
+        let loaded: StoredMegaCredentials = serde_json::from_str(&loaded_raw).unwrap();
+        assert_eq!(loaded.email, creds.email);
+        assert_eq!(loaded.password, creds.password);
+        assert_eq!(loaded.session, creds.session);
+        assert_eq!(loaded.display_name, creds.display_name);
+
+        let _ = reader.delete_credential();
+    }
 }
