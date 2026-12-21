@@ -1,4 +1,5 @@
 pub mod armory;
+pub mod auction;
 pub mod cloud;
 pub mod config;
 pub mod error;

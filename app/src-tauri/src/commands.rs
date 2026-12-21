@@ -1016,3 +1016,106 @@ pub async fn check_character_name_realms_cmd(
     )
     .await
 }
+
+#[tauri::command]
+pub async fn get_auction_status(
+    state: State<'_, Arc<AppState>>,
+    region: String,
+) -> Result<wtfvault_core::auction::types::AuctionStatus, String> {
+    let reg = wtfvault_core::auction::types::AuctionRegion::from_str_lossy(&region);
+    Ok(state.auction.get_status(reg).await)
+}
+
+#[tauri::command]
+pub async fn save_blizzard_api_credentials(
+    state: State<'_, Arc<AppState>>,
+    client_id: String,
+    client_secret: String,
+) -> Result<wtfvault_core::auction::types::BlizzardApiStatus, String> {
+    state
+        .auction
+        .save_credentials(&client_id, &client_secret)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn clear_blizzard_api_credentials(
+    state: State<'_, Arc<AppState>>,
+) -> Result<wtfvault_core::auction::types::BlizzardApiStatus, String> {
+    state
+        .auction
+        .clear_credentials()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn sync_auction_region(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    region: String,
+    force: Option<bool>,
+) -> Result<wtfvault_core::auction::types::AuctionStatus, String> {
+    let reg = wtfvault_core::auction::types::AuctionRegion::from_str_lossy(&region);
+    let app_c = app.clone();
+    let cb = Arc::new(move |prog: wtfvault_core::auction::types::AuctionSyncProgress| {
+        let _ = app_c.emit("auction-sync-progress", &prog);
+    });
+    state
+        .auction
+        .sync_region(reg, force.unwrap_or(false), cb)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn search_auction_items(
+    state: State<'_, Arc<AppState>>,
+    query: wtfvault_core::auction::types::AuctionSearchQuery,
+) -> Result<wtfvault_core::auction::types::AuctionSearchResponse, String> {
+    let favs: std::collections::HashSet<String> = {
+        let cfg = state.config.lock().await;
+        cfg.auction_favorites.iter().cloned().collect()
+    };
+    state
+        .auction
+        .search(&query, &favs)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn get_auction_item_details(
+    state: State<'_, Arc<AppState>>,
+    region: String,
+    key: String,
+) -> Result<wtfvault_core::auction::types::ItemAuctionDetails, String> {
+    let reg = wtfvault_core::auction::types::AuctionRegion::from_str_lossy(&region);
+    let favs: std::collections::HashSet<String> = {
+        let cfg = state.config.lock().await;
+        cfg.auction_favorites.iter().cloned().collect()
+    };
+    state
+        .auction
+        .get_item_details(reg, &key, &favs)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn toggle_auction_favorite(
+    state: State<'_, Arc<AppState>>,
+    key: String,
+) -> Result<Vec<String>, String> {
+    let mut cfg = state.config.lock().await.clone();
+    if let Some(pos) = cfg.auction_favorites.iter().position(|k| k == &key) {
+        cfg.auction_favorites.remove(pos);
+    } else {
+        cfg.auction_favorites.push(key);
+    }
+    cfg.settings_updated_utc = Some(chrono::Utc::now());
+    state.save_config(cfg.clone()).await;
+    spawn_push_portable_settings(state.inner().clone(), cfg.clone());
+    Ok(cfg.auction_favorites)
+}

@@ -154,6 +154,14 @@ pub struct AppConfig {
     pub settings_updated_utc: Option<DateTime<Utc>>,
     pub base_manifest_hashes: BTreeMap<String, String>,
     pub google_drive: GoogleDriveSettings,
+    #[serde(default = "default_auction_region")]
+    pub auction_region: String,
+    #[serde(default)]
+    pub auction_favorites: Vec<String>,
+}
+
+fn default_auction_region() -> String {
+    "eu".to_string()
 }
 
 impl Default for AppConfig {
@@ -188,6 +196,8 @@ impl Default for AppConfig {
             settings_updated_utc: None,
             base_manifest_hashes: BTreeMap::new(),
             google_drive: GoogleDriveSettings::default(),
+            auction_region: default_auction_region(),
+            auction_favorites: Vec::new(),
         }
     }
 }
@@ -273,6 +283,10 @@ pub struct PortableVaultSettings {
     pub rollback_retention: usize,
     #[serde(default)]
     pub account_nicknames: BTreeMap<String, String>,
+    #[serde(default = "default_auction_region")]
+    pub auction_region: String,
+    #[serde(default)]
+    pub auction_favorites: Vec<String>,
 }
 
 impl AppConfig {
@@ -292,6 +306,8 @@ impl AppConfig {
             auto_update_enabled: self.auto_update_enabled,
             rollback_retention: self.rollback_retention,
             account_nicknames: self.account_nicknames.clone(),
+            auction_region: self.auction_region.clone(),
+            auction_favorites: self.auction_favorites.clone(),
         }
     }
 
@@ -318,6 +334,10 @@ impl AppConfig {
             self.rollback_retention = remote.rollback_retention;
         }
         self.account_nicknames = remote.account_nicknames.clone();
+        if !remote.auction_region.is_empty() {
+            self.auction_region = remote.auction_region.clone();
+        }
+        self.auction_favorites = remote.auction_favorites.clone();
         self.settings_updated_utc = Some(remote.updated_utc);
         true
     }
@@ -359,6 +379,14 @@ mod tests {
         assert!(!reloaded.backup_scope.addons_files);
         assert!(!reloaded.backup_scope.keybinds_and_macros);
         assert!(reloaded.backup_scope.addon_settings);
+        cfg.auction_region = "us".into();
+        cfg.auction_favorites = vec!["item:65891".into(), "pet:39".into()];
+        let portable = cfg.to_portable_settings();
+        let mut pc2 = AppConfig::default();
+        assert!(pc2.apply_portable_settings(&portable));
+        assert_eq!(pc2.auction_region, "us");
+        assert_eq!(pc2.auction_favorites, vec!["item:65891".to_string(), "pet:39".to_string()]);
+
         assert_eq!(
             reloaded
                 .main_character_per_account

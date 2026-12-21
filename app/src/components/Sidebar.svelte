@@ -2,7 +2,7 @@
   import type { AccountSummary, AccountSyncState, AuthStatus, CloudProviderKind, StorageQuota } from "../lib/types";
   import { formatBytes } from "../lib/format";
 
-  export type NavView = "overview" | "addons" | "tree" | "namecheck" | "rollbacks" | "settings" | "changelog";
+  export type NavView = "overview" | "addons" | "tree" | "auction" | "namecheck" | "rollbacks" | "settings" | "changelog";
 
   let {
     accounts = [],
@@ -98,6 +98,17 @@
         </button>
 
 
+        <button
+          onclick={() => onSelectView("auction")}
+          class="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-md text-[13px] text-left {activeView === 'auction'
+            ? 'bg-[#1D212B] text-[#EDEFF5] font-medium'
+            : 'text-[#8E95A5] hover:text-[#EDEFF5] hover:bg-[#161920]'}"
+        >
+          <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+            <path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6" />
+          </svg>
+          <span>Auction House</span>
+        </button>
         <button
           onclick={() => onSelectView("namecheck")}
           class="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-md text-[13px] text-left {activeView === 'namecheck'

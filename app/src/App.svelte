@@ -41,6 +41,7 @@
   import ChangelogView from "./components/ChangelogView.svelte";
   import ArmoryModal from "./components/ArmoryModal.svelte";
   import NameCheckView from "./components/NameCheckView.svelte";
+  import AuctionView from "./components/AuctionView.svelte";
   import PopoutView from "./components/PopoutView.svelte";
   import OnboardingWizard from "./components/OnboardingWizard.svelte";
 
@@ -502,6 +503,8 @@
               wowRunning={Boolean(bootstrap.running_wow_process)}
               onMutated={refreshAll}
             />
+          {:else if activeView === "auction"}
+            <AuctionView />
           {:else if activeView === "namecheck"}
             <NameCheckView
               {accounts}

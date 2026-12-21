@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tauri::{RunEvent, WindowEvent};
 use tokio::sync::Mutex;
+use wtfvault_core::auction::AuctionEngine;
 use wtfvault_core::cloud::{CloudProvider, GoogleDriveProvider, LocalDirProvider, MegaProvider};
 use wtfvault_core::config::{default_data_dir, AppConfig, CloudProviderKind};
 
@@ -18,6 +19,7 @@ pub struct AppState {
     pub mega_provider: MegaProvider,
     pub e2ee_passphrase: Mutex<Option<String>>,
     pub queued_restore: Mutex<Option<QueuedRestore>>,
+    pub auction: Arc<AuctionEngine>,
 }
 
 impl AppState {
@@ -25,6 +27,7 @@ impl AppState {
         let data_dir = default_data_dir();
         let config_path = data_dir.join("config.json");
         let config = AppConfig::load_or_default(&config_path).unwrap_or_default();
+        let auction = Arc::new(AuctionEngine::new(data_dir.clone()));
         Self {
             data_dir,
             config_path,
@@ -32,6 +35,7 @@ impl AppState {
             mega_provider: MegaProvider::new(),
             e2ee_passphrase: Mutex::new(None),
             queued_restore: Mutex::new(None),
+            auction,
         }
     }
 
@@ -124,6 +128,13 @@ pub fn run() {
             commands::get_armory_profile,
             commands::list_wow_realms,
             commands::check_character_name_realms_cmd,
+            commands::get_auction_status,
+            commands::save_blizzard_api_credentials,
+            commands::clear_blizzard_api_credentials,
+            commands::sync_auction_region,
+            commands::search_auction_items,
+            commands::get_auction_item_details,
+            commands::toggle_auction_favorite,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();

@@ -44,6 +44,9 @@ pub enum VaultError {
 
     #[error("Rollback error: {0}")]
     Rollback(String),
+
+    #[error("{0}")]
+    Auction(String),
 }
 
 pub type Result<T> = std::result::Result<T, VaultError>;

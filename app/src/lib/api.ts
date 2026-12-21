@@ -22,6 +22,12 @@ import type {
   ArmoryProfile,
   RealmInfo,
   NameCheckResult,
+  AuctionRegion,
+  AuctionStatus,
+  BlizzardApiStatus,
+  AuctionSearchQuery,
+  AuctionSearchResponse,
+  ItemAuctionDetails,
 } from "./types";
 
 export function isTauriRuntime(): boolean {
@@ -427,4 +433,46 @@ export async function checkCharacterNameRealms(
     name,
     realms,
   });
+}
+
+export async function getAuctionStatus(region: AuctionRegion): Promise<AuctionStatus> {
+  return invoke<AuctionStatus>("get_auction_status", { region });
+}
+
+export async function saveBlizzardApiCredentials(
+  clientId: string,
+  clientSecret: string,
+): Promise<BlizzardApiStatus> {
+  return invoke<BlizzardApiStatus>("save_blizzard_api_credentials", {
+    clientId,
+    clientSecret,
+  });
+}
+
+export async function clearBlizzardApiCredentials(): Promise<BlizzardApiStatus> {
+  return invoke<BlizzardApiStatus>("clear_blizzard_api_credentials");
+}
+
+export async function syncAuctionRegion(
+  region: AuctionRegion,
+  force = false,
+): Promise<AuctionStatus> {
+  return invoke<AuctionStatus>("sync_auction_region", { region, force });
+}
+
+export async function searchAuctionItems(
+  query: AuctionSearchQuery,
+): Promise<AuctionSearchResponse> {
+  return invoke<AuctionSearchResponse>("search_auction_items", { query });
+}
+
+export async function getAuctionItemDetails(
+  region: AuctionRegion,
+  key: string,
+): Promise<ItemAuctionDetails> {
+  return invoke<ItemAuctionDetails>("get_auction_item_details", { region, key });
+}
+
+export async function toggleAuctionFavorite(key: string): Promise<string[]> {
+  return invoke<string[]>("toggle_auction_favorite", { key });
 }
