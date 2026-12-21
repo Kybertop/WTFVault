@@ -23,6 +23,8 @@ pub struct RestoreOptions {
     pub override_blizzard_server_sync: bool,
     pub restore_addons: bool,
     pub rollback_retention: usize,
+    #[serde(default)]
+    pub force_while_wow_running: bool,
 }
 
 impl Default for RestoreOptions {
@@ -32,6 +34,7 @@ impl Default for RestoreOptions {
             override_blizzard_server_sync: false,
             restore_addons: true,
             rollback_retention: 5,
+            force_while_wow_running: false,
         }
     }
 }
@@ -47,6 +50,8 @@ pub struct RollbackReceipt {
     pub backup_dir: PathBuf,
     pub restored_files: Vec<String>,
     pub backed_up_files: Vec<String>,
+    #[serde(default)]
+    pub skipped_locked_files: Vec<String>,
 }
 
 fn rel_to_path(root: &Path, rel: &str) -> PathBuf {
@@ -97,9 +102,12 @@ pub async fn restore_snapshot_with_progress(
     options: &RestoreOptions,
     progress: Option<ProgressCallback>,
 ) -> Result<RollbackReceipt> {
-    // Guard 2: Hard-block while WoW is running
+    // Guard 2: Block while WoW is running unless force_while_wow_running is explicitly enabled
+    let wow_was_running = process_checker.running_wow_process().is_some();
     if let Some(proc_name) = process_checker.running_wow_process() {
-        return Err(VaultError::WowRunning(proc_name));
+        if !options.force_while_wow_running {
+            return Err(VaultError::WowRunning(proc_name));
+        }
     }
 
     let flavor_root = wow_root.join(&manifest.flavor);
@@ -311,8 +319,9 @@ pub async fn restore_snapshot_with_progress(
             if let Some(parent) = dst.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            std::fs::copy(&live_path, &dst)?;
-            backed_up_files.push(rel_path.clone());
+            if std::fs::copy(&live_path, &dst).is_ok() {
+                backed_up_files.push(rel_path.clone());
+            }
         }
     }
 
@@ -335,13 +344,14 @@ pub async fn restore_snapshot_with_progress(
 
     // Step 4: Apply staged files atomically (with Config.wtf split & optional sync CVar handoff)
     let mut restored_files = Vec::new();
+    let mut skipped_locked_files = Vec::new();
     let mut pending_sync_cvars: Option<BTreeMap<String, String>> = None;
 
     for (rel_path, raw) in &verified_files {
         let live_path = rel_to_path(&flavor_root, rel_path);
         let entry = &manifest.files[rel_path];
 
-        if entry.kind == FileKind::ConfigWtf {
+        let write_res = if entry.kind == FileKind::ConfigWtf {
             let backup_cfg = parse_config_wtf(&String::from_utf8_lossy(raw));
             let mut final_cfg = match options.config_wtf_mode {
                 ConfigWtfRestoreMode::FullExact => backup_cfg,
@@ -356,11 +366,18 @@ pub async fn restore_snapshot_with_progress(
                 pending_sync_cvars = Some(set_sync_cvars_disabled(&mut final_cfg));
             }
             let out = serialize_config_wtf(&final_cfg);
-            atomic_write_bytes(&live_path, out.as_bytes())?;
+            atomic_write_bytes(&live_path, out.as_bytes())
         } else {
-            atomic_write_bytes(&live_path, raw)?;
+            atomic_write_bytes(&live_path, raw)
+        };
+
+        match write_res {
+            Ok(()) => restored_files.push(rel_path.clone()),
+            Err(_) if options.force_while_wow_running => {
+                skipped_locked_files.push(rel_path.clone());
+            }
+            Err(e) => return Err(e),
         }
-        restored_files.push(rel_path.clone());
     }
 
     if let Some(prev_cvars) = pending_sync_cvars {
@@ -403,6 +420,7 @@ pub async fn restore_snapshot_with_progress(
         backup_dir: backup_dir.clone(),
         restored_files,
         backed_up_files,
+        skipped_locked_files,
     };
     let receipt_bytes = serde_json::to_vec_pretty(&receipt)?;
     atomic_write_bytes(&backup_dir.join("receipt.json"), &receipt_bytes)?;
@@ -422,11 +440,25 @@ pub async fn restore_snapshot_with_progress(
             total_items: receipt.restored_files.len(),
             speed_bytes_per_sec: 0,
             eta_seconds: Some(0),
-            message: format!(
-                "Restore complete! {} files restored from {}.",
-                receipt.restored_files.len(),
-                source_pc
-            ),
+            message: if !receipt.skipped_locked_files.is_empty() {
+                format!(
+                    "Restore finished: {} restored, {} locked file(s) skipped while WoW was open. Type /reload or restart WoW.",
+                    receipt.restored_files.len(),
+                    receipt.skipped_locked_files.len()
+                )
+            } else if wow_was_running {
+                format!(
+                    "Restore complete! {} files restored from {} while WoW was open. Type /reload or restart WoW.",
+                    receipt.restored_files.len(),
+                    source_pc
+                )
+            } else {
+                format!(
+                    "Restore complete! {} files restored from {}.",
+                    receipt.restored_files.len(),
+                    source_pc
+                )
+            },
         },
     );
 

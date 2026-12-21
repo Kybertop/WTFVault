@@ -22,6 +22,7 @@ use wtfvault_core::storage::atomic::atomic_write_bytes;
 use wtfvault_core::storage::crypto::CryptoConfig;
 use wtfvault_core::wow::addons::{scan_addons_dir, AddOnsScanResult};
 use wtfvault_core::storage::bundle::SyncProgress;
+use wtfvault_core::updater::{check_latest_release, download_and_verify_update, UpdateInfo, UpdateProgress};
 use wtfvault_core::wow::char_clone::{copy_character_settings, delete_ghost_characters, CharCloneResult, GhostCleanupResult};
 use wtfvault_core::wow::discovery::{
     discover_accounts, discover_flavors, discover_wow_installations, AccountSummary,
@@ -119,6 +120,8 @@ pub struct SettingsPatch {
     pub addons_sync_mode: Option<AddOnsSyncMode>,
     pub default_config_restore_mode: Option<ConfigWtfRestoreMode>,
     pub auto_sync_enabled: Option<bool>,
+    pub auto_sync_require_confirmation: Option<bool>,
+    pub auto_update_enabled: Option<bool>,
     pub sync_interval_minutes: Option<u64>,
     pub auto_start_enabled: Option<bool>,
     pub quiet_popouts: Option<bool>,
@@ -310,6 +313,12 @@ pub async fn update_settings(
     }
     if let Some(v) = patch.auto_sync_enabled {
         cfg.auto_sync_enabled = v;
+    }
+    if let Some(v) = patch.auto_sync_require_confirmation {
+        cfg.auto_sync_require_confirmation = v;
+    }
+    if let Some(v) = patch.auto_update_enabled {
+        cfg.auto_update_enabled = v;
     }
     if let Some(v) = patch.sync_interval_minutes {
         cfg.sync_interval_minutes = v.max(5);
@@ -530,6 +539,7 @@ pub async fn run_restore(
 ) -> Result<Option<RollbackReceipt>, String> {
     let checker = SysinfoProcessChecker;
     let acc_key = AppConfig::account_key(&flavor, &account_id);
+    if !options.force_while_wow_running {
     if let Some(proc_name) = checker.running_wow_process() {
         if queue_if_wow_running {
             state
@@ -559,8 +569,9 @@ pub async fn run_restore(
             return Ok(None);
         }
         return Err(format!(
-            "WoW is currently running ({proc_name}). Close WoW or queue restore."
+            "WoW is currently running ({proc_name}). Close WoW, queue restore, or enable force restore."
         ));
+    }
     }
 
     let (mut cfg, pass, data_dir) = state.snapshot_context().await;
@@ -806,4 +817,91 @@ pub async fn delete_ghost_characters_cmd(
         &SysinfoProcessChecker,
     )
     .map_err(map_err)
+}
+
+
+#[tauri::command]
+pub async fn check_for_update() -> Result<UpdateInfo, String> {
+    check_latest_release(env!("CARGO_PKG_VERSION"))
+        .await
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub async fn install_update_and_relaunch(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    info: Option<UpdateInfo>,
+) -> Result<String, String> {
+    let target_info = match info {
+        Some(i) => i,
+        None => check_latest_release(env!("CARGO_PKG_VERSION"))
+            .await
+            .map_err(map_err)?,
+    };
+    if !target_info.update_available {
+        return Ok("Already up to date.".into());
+    }
+
+    let updates_dir = state.data_dir.join("updates");
+    let app_emit = app.clone();
+    let cb = Arc::new(move |p: UpdateProgress| {
+        let _ = app_emit.emit("update-progress", &p);
+    });
+
+    let downloaded_exe = match download_and_verify_update(&target_info, &updates_dir, Some(cb)).await {
+        Ok(p) => p,
+        Err(e) => {
+            let msg = e.to_string();
+            let _ = app.emit(
+                "update-progress",
+                &UpdateProgress {
+                    phase: "error".into(),
+                    percent: 0.0,
+                    downloaded_bytes: 0,
+                    total_bytes: 0,
+                    message: msg.clone(),
+                },
+            );
+            return Err(msg);
+        }
+    };
+
+    let current_exe = std::env::current_exe().map_err(|e| format!("Failed to locate current exe: {e}"))?;
+    let pid = std::process::id();
+    let script_path = updates_dir.join("apply_update.cmd");
+
+    let script = format!(
+        "@echo off\r\nsetlocal\r\nset \"PID={pid}\"\r\nset \"SRC={}\"\r\nset \"DST={}\"\r\nfor /L %%i in (1,1,30) do (\r\n  tasklist /FI \"PID eq %PID%\" 2>NUL | find /I \"%PID%\" >NUL\r\n  if errorlevel 1 goto replace\r\n  timeout /t 1 /nobreak >NUL\r\n)\r\n:replace\r\nmove /Y \"%SRC%\" \"%DST%\" >NUL\r\nif errorlevel 1 (\r\n  timeout /t 1 /nobreak >NUL\r\n  move /Y \"%SRC%\" \"%DST%\" >NUL\r\n)\r\nstart \"\" \"%DST%\"\r\n(goto) 2>nul & del \"%~f0\"\r\n",
+        downloaded_exe.display(),
+        current_exe.display()
+    );
+    std::fs::write(&script_path, script.as_bytes())
+        .map_err(|e| format!("Failed to write update helper script: {e}"))?;
+
+    let _ = app.emit(
+        "update-progress",
+        &UpdateProgress {
+            phase: "restarting".into(),
+            percent: 100.0,
+            downloaded_bytes: target_info.exe_size_bytes.unwrap_or(0),
+            total_bytes: target_info.exe_size_bytes.unwrap_or(0),
+            message: format!("Installing v{} and restarting WTFVault...", target_info.latest_version),
+        },
+    );
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::process::Command::new("cmd")
+            .args(["/C", &script_path.to_string_lossy()])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("Failed to spawn updater script: {e}"))?;
+    }
+
+    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    app.exit(0);
+    Ok(format!("Updating to v{}", target_info.latest_version))
 }

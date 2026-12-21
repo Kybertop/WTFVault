@@ -17,6 +17,7 @@ import type {
   RestoreOptions,
   RollbackReceipt,
   SyncDiff,
+  UpdateInfo,
 } from "./types";
 
 export function isTauriRuntime(): boolean {
@@ -46,6 +47,8 @@ const DEMO_BOOTSTRAP: AppBootstrapState = {
     addons_sync_mode: "hybrid",
     default_config_restore_mode: "portable_only",
     auto_sync_enabled: true,
+    auto_sync_require_confirmation: true,
+    auto_update_enabled: true,
     sync_interval_minutes: 15,
     auto_start_enabled: true,
     quiet_popouts: true,
@@ -336,4 +339,25 @@ export async function deleteGhostCharacters(
   targets: { realm: string; name: string }[]
 ): Promise<GhostCleanupResult> {
   return invoke("delete_ghost_characters_cmd", { flavor, accountId, targets });
+}
+
+export async function checkForUpdate(): Promise<UpdateInfo> {
+  if (!isTauriRuntime()) {
+    return {
+      current_version: "0.3.0",
+      latest_version: "0.3.0",
+      update_available: false,
+      release_url: "https://github.com/Kybertop/WTFVault/releases/latest",
+      release_notes: "",
+      exe_download_url: null,
+      checksums_url: null,
+      exe_size_bytes: null,
+    };
+  }
+  return invoke<UpdateInfo>("check_for_update");
+}
+
+export async function installUpdateAndRelaunch(info?: UpdateInfo): Promise<string> {
+  if (!isTauriRuntime()) return "Demo mode";
+  return invoke<string>("install_update_and_relaunch", { info: info ?? null });
 }

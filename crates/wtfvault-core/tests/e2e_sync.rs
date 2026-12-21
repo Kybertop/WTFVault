@@ -201,6 +201,7 @@ async fn full_e2e_backup_restore_rollback_and_guards() {
         override_blizzard_server_sync: true,
         restore_addons: true,
         rollback_retention: 5,
+        force_while_wow_running: false,
     };
 
     let err = restore_account_from_cloud(
@@ -379,4 +380,150 @@ async fn restore_emits_live_progress_phases_and_updates_sync_state() {
     }
     let key = AppConfig::account_key("_retail_", "12345678#1");
     assert!(cfg_b.account_sync_states.contains_key(&key));
+}
+
+
+#[tokio::test]
+async fn full_addons_mirror_restores_missing_addons_to_second_pc() {
+    let dir = tempdir().unwrap();
+    let pc_a = dir.path().join("pc_a");
+    let pc_b = dir.path().join("pc_b");
+    let cloud_dir = dir.path().join("cloud");
+    let data_dir = dir.path().join("data");
+    create_fake_wow(&pc_a, "RTX 4090", "0.65", "Main");
+    create_fake_wow(&pc_b, "RTX 4060", "0.80", "Alt");
+
+    // Add public addons (Details + WeakAuras) on PC1 only
+    let addons_a = pc_a.join("_retail_").join("Interface").join("AddOns");
+    std::fs::create_dir_all(addons_a.join("Details")).unwrap();
+    std::fs::write(
+        addons_a.join("Details").join("Details.toc"),
+        "## Interface: 120107\n## Title: Details!\n## X-Curse-Project-ID: 61284\nDetails.lua\n",
+    )
+    .unwrap();
+    std::fs::write(
+        addons_a.join("Details").join("Details.lua"),
+        "DetailsAddon = { version = '12.1.7' }\n",
+    )
+    .unwrap();
+
+    std::fs::create_dir_all(addons_a.join("WeakAuras")).unwrap();
+    std::fs::write(
+        addons_a.join("WeakAuras").join("WeakAuras.toc"),
+        "## Interface: 120107\n## Title: WeakAuras\n## X-Wago-ID: kGr01234\nWeakAuras.lua\n",
+    )
+    .unwrap();
+    std::fs::write(
+        addons_a.join("WeakAuras").join("WeakAuras.lua"),
+        "WeakAurasCore = true\n",
+    )
+    .unwrap();
+
+    // Ensure PC2 has an EMPTY Interface/AddOns folder
+    let addons_b = pc_b.join("_retail_").join("Interface").join("AddOns");
+    if addons_b.exists() {
+        std::fs::remove_dir_all(&addons_b).unwrap();
+    }
+    std::fs::create_dir_all(&addons_b).unwrap();
+
+    let provider = LocalDirProvider::new(&cloud_dir).unwrap();
+    let crypto = CryptoConfig::none();
+    let mut cfg_a = AppConfig::default();
+    cfg_a.addons_sync_mode = AddOnsSyncMode::FullMirror;
+    cfg_a.backup_scope.addons_files = true;
+
+    let _ = backup_account(&provider, &pc_a, "_retail_", "12345678#1", &mut cfg_a, &crypto, false)
+        .await
+        .unwrap();
+
+    let mut cfg_b = AppConfig::default();
+    let checker = MockProcessChecker { running: None };
+    let opts = RestoreOptions {
+        restore_addons: true,
+        ..RestoreOptions::default()
+    };
+    let _ = restore_account_from_cloud(
+        &provider,
+        &pc_b,
+        "_retail_",
+        "12345678#1",
+        None,
+        &data_dir,
+        &mut cfg_b,
+        &crypto,
+        &checker,
+        &opts,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        std::fs::read_to_string(addons_b.join("Details").join("Details.lua")).unwrap(),
+        "DetailsAddon = { version = '12.1.7' }\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(addons_b.join("WeakAuras").join("WeakAuras.lua")).unwrap(),
+        "WeakAurasCore = true\n"
+    );
+}
+
+#[tokio::test]
+async fn force_restore_while_wow_running_succeeds_with_rollback() {
+    let dir = tempdir().unwrap();
+    let pc_a = dir.path().join("pc_a");
+    let pc_b = dir.path().join("pc_b");
+    let cloud_dir = dir.path().join("cloud");
+    let data_dir = dir.path().join("data");
+    create_fake_wow(&pc_a, "RTX 4090", "0.65", "Main");
+    create_fake_wow(&pc_b, "RTX 4060", "0.80", "Alt");
+
+    let provider = LocalDirProvider::new(&cloud_dir).unwrap();
+    let crypto = CryptoConfig::none();
+    let mut cfg_a = AppConfig::default();
+    let _ = backup_account(&provider, &pc_a, "_retail_", "12345678#1", &mut cfg_a, &crypto, false)
+        .await
+        .unwrap();
+
+    let wow_open = MockProcessChecker {
+        running: Some("Wow.exe".into()),
+    };
+    let mut cfg_b = AppConfig::default();
+
+    // Default (force = false) MUST still block while WoW is running
+    let blocked = restore_account_from_cloud(
+        &provider,
+        &pc_b,
+        "_retail_",
+        "12345678#1",
+        None,
+        &data_dir,
+        &mut cfg_b,
+        &crypto,
+        &wow_open,
+        &RestoreOptions::default(),
+    )
+    .await;
+    assert!(matches!(blocked, Err(VaultError::WowRunning(_))));
+
+    // With force_while_wow_running = true, restore succeeds and creates safety rollback
+    let force_opts = RestoreOptions {
+        force_while_wow_running: true,
+        ..RestoreOptions::default()
+    };
+    let receipt = restore_account_from_cloud(
+        &provider,
+        &pc_b,
+        "_retail_",
+        "12345678#1",
+        None,
+        &data_dir,
+        &mut cfg_b,
+        &crypto,
+        &wow_open,
+        &force_opts,
+    )
+    .await
+    .unwrap();
+    assert!(!receipt.restored_files.is_empty());
+    assert!(receipt.backup_dir.join("receipt.json").is_file());
 }

@@ -1,5 +1,6 @@
 <script lang="ts">
-  import type { AppBootstrapState, BackupScope, CloudProviderKind } from "../lib/types";
+  import type { AppBootstrapState, BackupScope, CloudProviderKind, UpdateInfo } from "../lib/types";
+  import { formatBytes } from "../lib/format";
   import {
     googleDriveLogin,
     googleDriveLogout,
@@ -10,14 +11,18 @@
     setE2eePassphrase,
     triggerPopout,
     updateSettings,
+    checkForUpdate,
+    installUpdateAndRelaunch,
   } from "../lib/api";
 
   let {
     bootstrap,
+    addonsFolderBytes = 0,
     onRefresh,
     onOpenWizard,
   }: {
     bootstrap: AppBootstrapState;
+    addonsFolderBytes?: number;
     onRefresh: () => Promise<void>;
     onOpenWizard?: () => void;
   } = $props();
@@ -43,6 +48,10 @@
   let localVaultDir = $state<string | null>(null);
   let addonsMode = $state<"hybrid" | "full_mirror">("hybrid");
   let autoSync = $state(true);
+  let autoSyncConfirm = $state(true);
+  let autoUpdateEnabled = $state(true);
+  let updateInfo = $state<UpdateInfo | null>(null);
+  let checkingUpdate = $state(false);
   let intervalMins = $state(15);
   let autoStart = $state(true);
   let quietPopouts = $state(true);
@@ -65,6 +74,8 @@
     localVaultDir = bootstrap.config.local_vault_dir ?? null;
     addonsMode = bootstrap.config.addons_sync_mode;
     autoSync = bootstrap.config.auto_sync_enabled;
+    autoSyncConfirm = bootstrap.config.auto_sync_require_confirmation;
+    autoUpdateEnabled = bootstrap.config.auto_update_enabled;
     intervalMins = bootstrap.config.sync_interval_minutes;
     autoStart = bootstrap.config.auto_start_enabled;
     quietPopouts = bootstrap.config.quiet_popouts;
@@ -130,6 +141,8 @@
         active_cloud_provider: activeProvider,
         addons_sync_mode: addonsMode,
         auto_sync_enabled: autoSync,
+        auto_sync_require_confirmation: autoSyncConfirm,
+        auto_update_enabled: autoUpdateEnabled,
         sync_interval_minutes: Number(intervalMins) || 15,
         auto_start_enabled: autoStart,
         quiet_popouts: quietPopouts,
@@ -188,6 +201,33 @@
     await updateSettings({ local_vault_dir: picked, active_cloud_provider: "local" });
     await onRefresh();
     statusMsg = "Local backup vault set to " + picked;
+  }
+
+  async function handleCheckUpdates() {
+    checkingUpdate = true;
+    errorMsg = null;
+    try {
+      updateInfo = await checkForUpdate();
+      if (!updateInfo.update_available) {
+        statusMsg = "WTFVault v" + updateInfo.current_version + " is up to date.";
+      }
+    } catch (e) {
+      errorMsg = String(e);
+    } finally {
+      checkingUpdate = false;
+    }
+  }
+
+  async function handleInstallUpdateNow() {
+    if (!updateInfo) return;
+    busy = true;
+    errorMsg = null;
+    try {
+      await installUpdateAndRelaunch(updateInfo);
+    } catch (e) {
+      errorMsg = String(e);
+      busy = false;
+    }
   }
 
   async function testPopout() {
@@ -437,6 +477,32 @@
         </div>
       </label>
     </div>
+
+    <div class="pt-2 border-t border-white/[0.06] space-y-2">
+      <div class="flex items-center justify-between gap-3 text-[12px]">
+        <div class="flex items-center gap-3">
+          <span class="text-[#8E95A5]">AddOns Sync Mode:</span>
+          <label class="flex items-center gap-1.5 text-[#EDEFF5] cursor-pointer">
+            <input type="radio" name="addonsMode" value="hybrid" bind:group={addonsMode} class="accent-[#5B8DEF]" />
+            <span>Hybrid (Custom only)</span>
+          </label>
+          <label class="flex items-center gap-1.5 text-[#EDEFF5] cursor-pointer">
+            <input type="radio" name="addonsMode" value="full_mirror" bind:group={addonsMode} class="accent-[#5B8DEF]" />
+            <span>Full Mirror (All AddOns)</span>
+          </label>
+        </div>
+        {#if addonsFolderBytes > 0}
+          <span class="font-mono-code text-[11px] text-[#8E95A5] tabular-nums">
+            Local AddOns: {formatBytes(addonsFolderBytes)}
+          </span>
+        {/if}
+      </div>
+      {#if backupScope.addons_files && addonsMode === "full_mirror"}
+        <div class="px-3 py-2 rounded-md bg-[#E5A93B]/10 border border-[#E5A93B]/30 text-[11.5px] text-[#E5A93B]">
+          Warning: Backing up AddOns (Interface/AddOns) uses significantly more cloud storage and takes longer to upload and download.
+        </div>
+      {/if}
+    </div>
   </section>
 
   <!-- Secondary Providers: Google Drive & Local Folder -->
@@ -526,6 +592,14 @@
         <span>Auto-sync when WoW closes</span>
       </label>
       <label class="flex items-center gap-2 text-[#EDEFF5] cursor-pointer">
+        <input type="checkbox" bind:checked={autoSyncConfirm} class="accent-[#5B8DEF]" />
+        <span>Ask confirmation before Auto-Sync uploads</span>
+      </label>
+      <label class="flex items-center gap-2 text-[#EDEFF5] cursor-pointer">
+        <input type="checkbox" bind:checked={autoUpdateEnabled} class="accent-[#5B8DEF]" />
+        <span>Auto-update on startup</span>
+      </label>
+      <label class="flex items-center gap-2 text-[#EDEFF5] cursor-pointer">
         <input type="checkbox" bind:checked={autoStart} class="accent-[#5B8DEF]" />
         <span>Start minimized in tray</span>
       </label>
@@ -533,6 +607,34 @@
         <input type="checkbox" bind:checked={quietPopouts} class="accent-[#5B8DEF]" />
         <span>Quiet popouts (alerts only)</span>
       </label>
+    </div>
+
+    <div class="pt-2 border-t border-white/[0.06] flex items-center justify-between gap-3">
+      <div class="text-[12px] text-[#8E95A5]">
+        {#if updateInfo && updateInfo.update_available}
+          <span class="text-[#5B8DEF] font-medium">WTFVault v{updateInfo.latest_version} is available!</span>
+        {:else}
+          <span>Automatic updates via GitHub Releases (Kybertop/WTFVault)</span>
+        {/if}
+      </div>
+      <div class="flex items-center gap-2">
+        {#if updateInfo && updateInfo.update_available}
+          <button
+            disabled={busy}
+            onclick={handleInstallUpdateNow}
+            class="px-3 py-1.5 rounded-md bg-[#5B8DEF] hover:bg-[#4C7EE0] text-[12px] font-medium text-[#0B0C0F]"
+          >
+            Update Now to v{updateInfo.latest_version}
+          </button>
+        {/if}
+        <button
+          disabled={checkingUpdate || busy}
+          onclick={handleCheckUpdates}
+          class="px-3 py-1.5 rounded-md bg-[#1D212B] hover:bg-[#252A36] border border-white/[0.08] text-[12px] text-[#EDEFF5]"
+        >
+          {checkingUpdate ? "Checking..." : "Check for Updates"}
+        </button>
+      </div>
     </div>
     <div class="flex items-center justify-between pt-2 border-t border-white/[0.06]">
       <div class="flex items-center gap-2 text-[12px] text-[#8E95A5]">

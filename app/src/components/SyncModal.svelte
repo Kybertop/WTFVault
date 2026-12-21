@@ -7,10 +7,13 @@
     wowRunning = false,
     defaultConfigMode = "portable_only",
     addonsSyncMode = "hybrid",
+    includeAddonsFiles = true,
+    addonsFolderBytes = 0,
     cloudProviderLabel = "MEGA",
     syncProgress = null,
     busy = false,
     onClose,
+    onToggleIncludeAddons,
     onUploadLocal,
     onRestoreCloud,
   }: {
@@ -18,10 +21,13 @@
     wowRunning: boolean;
     defaultConfigMode: ConfigWtfRestoreMode;
     addonsSyncMode: "hybrid" | "full_mirror";
+    includeAddonsFiles: boolean;
+    addonsFolderBytes: number;
     cloudProviderLabel: string;
     syncProgress: SyncProgress | null;
     busy: boolean;
     onClose: () => void;
+    onToggleIncludeAddons: (enabled: boolean) => Promise<void>;
     onUploadLocal: (force: boolean) => Promise<void>;
     onRestoreCloud: (options: RestoreOptions, queueIfWowRunning: boolean) => Promise<void>;
   } = $props();
@@ -93,12 +99,15 @@
     }
   }
 
-  function currentOptions(): RestoreOptions {
+  let fullAddonsEnabled = $derived(includeAddonsFiles && addonsSyncMode === "full_mirror");
+
+  function currentOptions(forceWhileWowRunning = false): RestoreOptions {
     return {
       config_wtf_mode: configMode,
       override_blizzard_server_sync: overrideServerSync,
       restore_addons: restoreAddons,
       rollback_retention: 5,
+      force_while_wow_running: forceWhileWowRunning,
     };
   }
 </script>
@@ -235,21 +244,36 @@
             {/if}
           </div>
 
-          <button
-            disabled={busy || !hasCloudBackup}
-            onclick={() => onRestoreCloud(currentOptions(), wowRunning)}
-            class="w-full py-2.5 px-3 rounded-md text-[12.5px] font-medium transition-colors disabled:opacity-45 {recommendDownload
-              ? 'bg-[#5B8DEF] hover:bg-[#4C7FE2] text-[#0B0C0F] font-semibold'
-              : 'bg-[#1D212B] hover:bg-[#252A36] border border-white/[0.1] text-[#EDEFF5]'}"
-          >
-            {#if !hasCloudBackup}
-              No Cloud Backup Available
-            {:else if wowRunning}
-              Queue Download (Runs when WoW closes)
-            {:else}
-              Download Cloud Backup to This PC
+          <div class="space-y-2">
+            <button
+              disabled={busy || !hasCloudBackup}
+              onclick={() => onRestoreCloud(currentOptions(false), wowRunning)}
+              class="w-full py-2.5 px-3 rounded-md text-[12.5px] font-medium transition-colors disabled:opacity-45 {recommendDownload
+                ? 'bg-[#5B8DEF] hover:bg-[#4C7FE2] text-[#0B0C0F] font-semibold'
+                : 'bg-[#1D212B] hover:bg-[#252A36] border border-white/[0.1] text-[#EDEFF5]'}"
+            >
+              {#if !hasCloudBackup}
+                No Cloud Backup Available
+              {:else if wowRunning}
+                Queue Download (Runs when WoW closes)
+              {:else}
+                Download Cloud Backup to This PC
+              {/if}
+            </button>
+
+            {#if wowRunning && hasCloudBackup}
+              <button
+                disabled={busy}
+                onclick={() => onRestoreCloud(currentOptions(true), false)}
+                class="w-full py-2 px-3 rounded-md text-[12px] font-medium transition-colors disabled:opacity-45 bg-[#E5A93B]/15 hover:bg-[#E5A93B]/25 border border-[#E5A93B]/40 text-[#E5A93B]"
+              >
+                Restore Anyway (While WoW Is Open)
+              </button>
+              <div class="text-[11px] text-[#E5A93B]/90 leading-snug">
+                Warning: WoW is running. Some files may not be replaced while open, and changes may require /reload or restarting WoW.
+              </div>
             {/if}
-          </button>
+          </div>
         </div>
 
         <!-- CARD 2: This PC -> Cloud (Upload Backup) -->
@@ -314,6 +338,36 @@
             {/if}
           </button>
         </div>
+      </div>
+
+      <!-- Full AddOns Sync Toggle + Storage/Time Warning -->
+      <div class="p-3 rounded-lg bg-[#161920] border border-white/[0.07] space-y-2">
+        <div class="flex items-center justify-between gap-3">
+          <label class="flex items-center gap-2.5 text-[12px] text-[#EDEFF5] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={fullAddonsEnabled}
+              disabled={busy}
+              onchange={(e) => onToggleIncludeAddons((e.currentTarget as HTMLInputElement).checked)}
+              class="accent-[#5B8DEF]"
+            />
+            <span class="font-medium">Include AddOns (Interface/AddOns) in Cloud Sync</span>
+          </label>
+          {#if addonsFolderBytes > 0}
+            <span class="text-[11px] font-mono-code text-[#8E95A5] tabular-nums shrink-0">
+              Local AddOns: {formatBytes(addonsFolderBytes)}
+            </span>
+          {/if}
+        </div>
+        {#if fullAddonsEnabled}
+          <div class="px-2.5 py-1.5 rounded bg-[#E5A93B]/10 border border-[#E5A93B]/30 text-[11.5px] text-[#E5A93B]">
+            Warning: Backing up AddOns (Interface/AddOns) uses significantly more cloud storage and takes longer to upload and download.
+          </div>
+        {:else}
+          <div class="text-[11px] text-[#8E95A5]">
+            Turn this on to upload and download missing AddOn folders across PCs (Full Mirror).
+          </div>
+        {/if}
       </div>
 
       <!-- Compact Collapsible Controls Row: Changed AddOns + Restore Options -->

@@ -297,7 +297,11 @@ pub fn build_local_snapshot(
             } else {
                 FileKind::CustomAddon
             };
-            for entry in WalkDir::new(&folder_path).into_iter().filter_map(|e| e.ok()) {
+            for entry in WalkDir::new(&folder_path)
+                .into_iter()
+                .filter_entry(|e| e.file_name().to_str() != Some(".git"))
+                .filter_map(|e| e.ok())
+            {
                 let p = entry.path();
                 if p.is_file() {
                     add_file(&flavor_root, p, kind, &mut files, &mut raw_files)?;

@@ -59,7 +59,7 @@
       </svg>
     </div>
     <span class="text-[13px] font-semibold tracking-tight text-[#EDEFF5]">WTFVault</span>
-    <span class="text-[11px] font-mono-code text-[#5A6170]">v0.2.1</span>
+    <span class="text-[11px] font-mono-code text-[#5A6170]">v0.3.0</span>
   </div>
 
   <div data-tauri-drag-region class="flex items-center gap-2">

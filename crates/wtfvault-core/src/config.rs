@@ -140,6 +140,10 @@ pub struct AppConfig {
     pub addons_sync_mode: AddOnsSyncMode,
     pub default_config_restore_mode: ConfigWtfRestoreMode,
     pub auto_sync_enabled: bool,
+    #[serde(default = "default_true")]
+    pub auto_sync_require_confirmation: bool,
+    #[serde(default = "default_true")]
+    pub auto_update_enabled: bool,
     pub sync_interval_minutes: u64,
     pub auto_start_enabled: bool,
     pub quiet_popouts: bool,
@@ -171,6 +175,8 @@ impl Default for AppConfig {
             addons_sync_mode: AddOnsSyncMode::Hybrid,
             default_config_restore_mode: ConfigWtfRestoreMode::PortableOnly,
             auto_sync_enabled: true,
+            auto_sync_require_confirmation: true,
+            auto_update_enabled: true,
             sync_interval_minutes: 15,
             auto_start_enabled: true,
             quiet_popouts: true,

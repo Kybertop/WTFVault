@@ -76,6 +76,8 @@ export interface AppConfig {
   addons_sync_mode: AddOnsSyncMode;
   default_config_restore_mode: ConfigWtfRestoreMode;
   auto_sync_enabled: boolean;
+  auto_sync_require_confirmation: boolean;
+  auto_update_enabled: boolean;
   sync_interval_minutes: number;
   auto_start_enabled: boolean;
   quiet_popouts: boolean;
@@ -274,6 +276,7 @@ export interface RestoreOptions {
   override_blizzard_server_sync: boolean;
   restore_addons: boolean;
   rollback_retention: number;
+  force_while_wow_running?: boolean;
 }
 
 export interface RollbackReceipt {
@@ -286,6 +289,7 @@ export interface RollbackReceipt {
   backup_dir: string;
   restored_files: string[];
   backed_up_files: string[];
+  skipped_locked_files?: string[];
 }
 
 export interface PopoutPayload {
@@ -293,4 +297,30 @@ export interface PopoutPayload {
   title: string;
   message: string;
   account_id: string | null;
+}
+
+export interface SyncConfirmationPayload {
+  flavor: string;
+  account_id: string;
+  state: string;
+  summary: string;
+}
+
+export interface UpdateInfo {
+  current_version: string;
+  latest_version: string;
+  update_available: boolean;
+  release_url: string;
+  release_notes: string;
+  exe_download_url: string | null;
+  checksums_url: string | null;
+  exe_size_bytes: number | null;
+}
+
+export interface UpdateProgress {
+  phase: string;
+  percent: number;
+  downloaded_bytes: number;
+  total_bytes: number;
+  message: string;
 }

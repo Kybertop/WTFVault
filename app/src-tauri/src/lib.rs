@@ -112,6 +112,8 @@ pub fn run() {
             commands::set_e2ee_passphrase,
             commands::trigger_popout,
             commands::dismiss_popout,
+            commands::check_for_update,
+            commands::install_update_and_relaunch,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();

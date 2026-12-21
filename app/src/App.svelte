@@ -7,8 +7,11 @@
     AppBootstrapState,
     RestoreOptions,
     RollbackReceipt,
+    SyncConfirmationPayload,
     SyncDiff,
     SyncProgress,
+    UpdateInfo,
+    UpdateProgress,
   } from "./lib/types";
   import {
     compareWithCloud,
@@ -22,6 +25,9 @@
     setMainAccount,
     scanFlavorAddons,
     undoRollback,
+    updateSettings,
+    checkForUpdate,
+    installUpdateAndRelaunch,
   } from "./lib/api";
   import Titlebar from "./components/Titlebar.svelte";
   import Sidebar, { type NavView } from "./components/Sidebar.svelte";
@@ -50,9 +56,17 @@
   let banner = $state<{ tone: "emerald" | "crimson"; text: string } | null>(null);
   let showWizard = $state(false);
   let syncProgress = $state<SyncProgress | null>(null);
+  let pendingConfirmation = $state<SyncConfirmationPayload | null>(null);
+  let updateAvailable = $state<UpdateInfo | null>(null);
+  let updateProgress = $state<UpdateProgress | null>(null);
+  let startupUpdateChecked = false;
 
   let selectedAccount = $derived(
     accounts.find((a) => a.flavor + "::" + a.account_id === selectedKey) ?? null
+  );
+
+  let addonsFolderBytes = $derived(
+    addonsScan ? addonsScan.addons.reduce((acc, a) => acc + a.total_bytes, 0) : 0
   );
 
   let cloudProviderLabel = $derived(
@@ -119,6 +133,21 @@
     if (!bs.config.onboarding_completed) {
       showWizard = true;
     }
+    if (!startupUpdateChecked && isTauriRuntime()) {
+      startupUpdateChecked = true;
+      checkForUpdate()
+        .then((info) => {
+          if (info.update_available) {
+            updateAvailable = info;
+            if (bs.config.auto_update_enabled) {
+              installUpdateAndRelaunch(info).catch((err) => {
+                banner = { tone: "crimson", text: "Auto-update failed: " + String(err) };
+              });
+            }
+          }
+        })
+        .catch(() => {});
+    }
     accounts = accs;
     rollbacks = rbs;
     if (!selectedKey && accs.length > 0) {
@@ -179,6 +208,43 @@
     }
   }
 
+  async function handleToggleIncludeAddons(enabled: boolean) {
+    if (!bootstrap) return;
+    busy = true;
+    try {
+      await updateSettings({
+        backup_scope: {
+          ...bootstrap.config.backup_scope,
+          addons_files: enabled,
+        },
+        addons_sync_mode: enabled ? "full_mirror" : "hybrid",
+      });
+      await refreshAll();
+      if (selectedAccount) {
+        activeDiff = await compareWithCloud(selectedAccount.flavor, selectedAccount.account_id);
+      }
+    } catch (e) {
+      banner = { tone: "crimson", text: String(e) };
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function handleReviewConfirmation() {
+    if (!pendingConfirmation) return;
+    const { flavor, account_id } = pendingConfirmation;
+    selectedKey = flavor + "::" + account_id;
+    pendingConfirmation = null;
+    busy = true;
+    try {
+      activeDiff = await compareWithCloud(flavor, account_id);
+    } catch (e) {
+      banner = { tone: "crimson", text: String(e) };
+    } finally {
+      busy = false;
+    }
+  }
+
   async function handleOpenCompare() {
     if (!selectedAccount) return;
     busy = true;
@@ -206,9 +272,21 @@
       );
       activeDiff = null;
       if (receipt) {
+        const skipped = receipt.skipped_locked_files?.length ?? 0;
         banner = {
           tone: "emerald",
-          text: "Restored " + receipt.restored_files.length + " files cleanly. Rollback ID: " + receipt.rollback_id,
+          text:
+            skipped > 0
+              ? "Restored " +
+                receipt.restored_files.length +
+                " files (" +
+                skipped +
+                " locked while WoW was open - type /reload or restart WoW). Rollback ID: " +
+                receipt.rollback_id
+              : "Restored " +
+                receipt.restored_files.length +
+                " files cleanly. Rollback ID: " +
+                receipt.rollback_id,
         };
       } else {
         banner = {
@@ -255,6 +333,12 @@
         refreshAll();
       }
     }).then((u) => unsubs.push(u));
+    listen<SyncConfirmationPayload>("sync-confirmation-needed", (ev) => {
+      pendingConfirmation = ev.payload;
+    }).then((u) => unsubs.push(u));
+    listen<UpdateProgress>("update-progress", (ev) => {
+      updateProgress = ev.payload;
+    }).then((u) => unsubs.push(u));
     return () => {
       for (const u of unsubs) u();
     };
@@ -292,6 +376,50 @@
       />
 
       <main class="flex-1 flex flex-col min-w-0 min-h-0 bg-[#0B0C0F]">
+        {#if updateProgress}
+          <div class="mx-6 mt-4 px-3.5 py-2.5 rounded-md border bg-[#5B8DEF]/10 border-[#5B8DEF]/35 text-[#EDEFF5] text-[12px] space-y-1.5">
+            <div class="flex items-center justify-between gap-3">
+              <span>{updateProgress.message}</span>
+              <span class="font-mono-code text-[11px] text-[#5B8DEF] tabular-nums">{Math.round(updateProgress.percent)}%</span>
+            </div>
+            <div class="h-1.5 w-full rounded-full bg-white/[0.08] overflow-hidden">
+              <div class="h-full rounded-full bg-[#5B8DEF] transition-all duration-200" style="width: {Math.min(100, Math.max(0, updateProgress.percent))}%"></div>
+            </div>
+          </div>
+        {:else if updateAvailable && updateAvailable.update_available}
+          <div class="mx-6 mt-4 px-3.5 py-2 rounded-md border bg-[#5B8DEF]/10 border-[#5B8DEF]/35 text-[#EDEFF5] flex items-center justify-between gap-3 text-[12px]">
+            <span>WTFVault v{updateAvailable.latest_version} is available (current v{updateAvailable.current_version}).</span>
+            <div class="flex items-center gap-2 shrink-0">
+              <button
+                onclick={() => updateAvailable && installUpdateAndRelaunch(updateAvailable)}
+                class="px-2.5 py-1 rounded bg-[#5B8DEF] hover:bg-[#4C7FE2] text-[#0B0C0F] font-medium text-[11.5px]"
+              >
+                Update Now
+              </button>
+              <button onclick={() => (updateAvailable = null)} class="font-mono-code text-[11px] text-[#8E95A5] hover:text-[#EDEFF5]">
+                x
+              </button>
+            </div>
+          </div>
+        {/if}
+
+        {#if pendingConfirmation}
+          <div class="mx-6 mt-4 px-3.5 py-2 rounded-md border bg-[#E5A93B]/10 border-[#E5A93B]/35 text-[#E5A93B] flex items-center justify-between gap-3 text-[12px]">
+            <span>{pendingConfirmation.summary}</span>
+            <div class="flex items-center gap-2 shrink-0">
+              <button
+                onclick={handleReviewConfirmation}
+                class="px-2.5 py-1 rounded bg-[#E5A93B] hover:bg-[#d69b2e] text-[#0B0C0F] font-semibold text-[11.5px]"
+              >
+                Review &amp; Confirm
+              </button>
+              <button onclick={() => (pendingConfirmation = null)} class="font-mono-code text-[11px] opacity-80 hover:opacity-100">
+                Dismiss
+              </button>
+            </div>
+          </div>
+        {/if}
+
         {#if banner}
           <div
             class="mx-6 mt-4 px-3.5 py-2 rounded-md border flex items-center justify-between text-[12px] {banner.tone === 'emerald'
@@ -348,7 +476,7 @@
               onUndo={handleUndoRollback}
             />
           {:else}
-            <SettingsView {bootstrap} onRefresh={refreshAll} onOpenWizard={() => (showWizard = true)} />
+            <SettingsView {bootstrap} {addonsFolderBytes} onRefresh={refreshAll} onOpenWizard={() => (showWizard = true)} />
           {/if}
         </div>
 
@@ -411,10 +539,13 @@
         wowRunning={Boolean(bootstrap.running_wow_process)}
         defaultConfigMode={bootstrap.config.default_config_restore_mode}
         addonsSyncMode={bootstrap.config.addons_sync_mode}
+        includeAddonsFiles={bootstrap.config.backup_scope.addons_files}
+        {addonsFolderBytes}
         {cloudProviderLabel}
         {syncProgress}
         {busy}
         onClose={() => (activeDiff = null)}
+        onToggleIncludeAddons={handleToggleIncludeAddons}
         onUploadLocal={(force) => handleBackupNow(force)}
         onRestoreCloud={handleRestoreCloud}
       />

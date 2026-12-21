@@ -12,7 +12,16 @@ use wtfvault_core::config::AppConfig;
 use wtfvault_core::wow::char_clone::copy_character_settings;
 use wtfvault_core::wow::discovery::{discover_accounts, discover_flavors};
 use wtfvault_core::storage::bundle::SyncProgress;
-use wtfvault_core::{backup_account, restore_account_from_cloud_with_progress};
+use wtfvault_core::safety::conflict::SyncState;
+use wtfvault_core::{backup_account, compare_account_with_cloud, restore_account_from_cloud_with_progress};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyncConfirmationPayload {
+    pub flavor: String,
+    pub account_id: String,
+    pub state: String,
+    pub summary: String,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PopoutPayload {
@@ -222,6 +231,61 @@ async fn run_auto_sync_cycle(app: &AppHandle, state: &Arc<AppState>) {
     for flavor in discover_flavors(&wow_root) {
         if let Ok(accounts) = discover_accounts(&wow_root, &flavor.id, &cfg) {
             for acc in accounts {
+                let Ok(diff) = compare_account_with_cloud(
+                    provider.as_ref(),
+                    &wow_root,
+                    &flavor.id,
+                    &acc.account_id,
+                    &cfg,
+                )
+                .await
+                else {
+                    continue;
+                };
+
+                if diff.state == SyncState::InSync {
+                    continue;
+                }
+
+                // Never silently overwrite cloud if confirmation is required (default), if cloud is ahead/conflicting, or if guard fired
+                let must_confirm = cfg.auto_sync_require_confirmation
+                    || matches!(diff.state, SyncState::CloudAhead | SyncState::Conflict)
+                    || diff.guard_alert.is_some();
+
+                if must_confirm {
+                    let label = acc.nickname.as_deref().unwrap_or(&acc.account_id);
+                    let state_str = match diff.state {
+                        SyncState::CloudAhead => "cloud_ahead",
+                        SyncState::LocalAhead => "local_ahead",
+                        SyncState::Conflict => "conflict",
+                        SyncState::NoCloudSnapshot => "no_cloud_snapshot",
+                        SyncState::InSync => "in_sync",
+                    };
+                    let summary = match diff.state {
+                        SyncState::CloudAhead => format!(
+                            "Newer cloud backup found for {label} ({} files). Review before downloading.",
+                            diff.cloud_saved_vars_count.unwrap_or(0)
+                        ),
+                        SyncState::Conflict => format!(
+                            "Both this PC and Cloud changed for {label}. Review and choose direction."
+                        ),
+                        _ => format!(
+                            "Local changes detected for {label} ({} files). Confirm before uploading to Cloud.",
+                            diff.local_saved_vars_count
+                        ),
+                    };
+                    let _ = app.emit(
+                        "sync-confirmation-needed",
+                        &SyncConfirmationPayload {
+                            flavor: flavor.id.clone(),
+                            account_id: acc.account_id.clone(),
+                            state: state_str.into(),
+                            summary,
+                        },
+                    );
+                    continue;
+                }
+
                 match backup_account(
                     provider.as_ref(),
                     &wow_root,
@@ -244,28 +308,6 @@ async fn run_auto_sync_cycle(app: &AppHandle, state: &Arc<AppState>) {
                                     acc.nickname.as_deref().unwrap_or(&acc.account_id),
                                     res.uploaded_blobs
                                 ),
-                                account_id: Some(acc.account_id),
-                            },
-                        );
-                    }
-                    Err(wtfvault_core::error::VaultError::EmptyAccountGuard(reason)) => {
-                        show_popout(
-                            app,
-                            PopoutPayload {
-                                severity: "danger".into(),
-                                title: "Upload paused by Empty Account Guard".into(),
-                                message: reason,
-                                account_id: Some(acc.account_id),
-                            },
-                        );
-                    }
-                    Err(wtfvault_core::error::VaultError::Conflict(reason)) => {
-                        show_popout(
-                            app,
-                            PopoutPayload {
-                                severity: "warning".into(),
-                                title: "Sync conflict detected".into(),
-                                message: reason,
                                 account_id: Some(acc.account_id),
                             },
                         );

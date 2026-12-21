@@ -4,6 +4,7 @@ pub mod error;
 pub mod lua_parser;
 pub mod safety;
 pub mod storage;
+pub mod updater;
 pub mod wow;
 
 use crate::cloud::CloudProvider;
@@ -510,13 +511,17 @@ pub async fn restore_account_from_cloud_with_progress(
         progress,
     )
     .await?;
+    // Record cloud manifest hash as our base AND compute restored local hash so auto-sync never treats restored files as dirty
+    let synced_hash = build_local_snapshot(wow_root, flavor, account_id, config, crypto.is_enabled())
+        .map(|b| b.manifest.manifest_hash)
+        .unwrap_or_else(|_| manifest.manifest_hash.clone());
     config.set_base_manifest_hash(flavor, account_id, manifest.manifest_hash.clone());
     config.account_sync_states.insert(
         key,
         AccountSyncState {
             last_synced_utc: Utc::now(),
             last_snapshot_id: target_manifest_path,
-            last_snapshot_hash: manifest.manifest_hash,
+            last_snapshot_hash: synced_hash,
             last_total_bytes: manifest.total_uncompressed_bytes,
             last_file_count: manifest.files.len(),
             provider: format!("{:?}", config.active_cloud_provider),
