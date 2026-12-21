@@ -597,3 +597,183 @@ async fn portable_settings_sync_roundtrip_and_preserves_local_machine_paths() {
         .unwrap();
     assert!(!merged_again);
 }
+
+
+#[tokio::test]
+async fn backup_options_conflict_overwrite_scope_and_cloud_pruning() {
+    use wtfvault_core::{
+        backup_account_with_options, delete_cloud_account, fetch_cloud_manifest,
+        get_backup_preview, list_cloud_accounts, BackupMode, BackupOptions,
+    };
+
+    let dir = tempdir().unwrap();
+    let pc_kayle = dir.path().join("pc_kayle");
+    let pc_desktop = dir.path().join("pc_desktop");
+    let cloud_dir = dir.path().join("cloud");
+
+    create_fake_wow(&pc_kayle, "RTX 4090", "0.75", "KayleProfile");
+    create_fake_wow(&pc_desktop, "RTX 4080", "0.80", "DesktopProfile");
+
+    // Add a second old/unowned account on pc_kayle
+    let old_acc_sv = pc_kayle
+        .join("_retail_")
+        .join("WTF")
+        .join("Account")
+        .join("99999999#2")
+        .join("SavedVariables");
+    std::fs::create_dir_all(&old_acc_sv).unwrap();
+    std::fs::write(
+        old_acc_sv.join("OldAddon.lua"),
+        "OldAddonDB = { stale = true }
+",
+    )
+    .unwrap();
+
+    // Add a chunky local addon to pc_kayle
+    let old_addon_dir = pc_kayle
+        .join("_retail_")
+        .join("Interface")
+        .join("AddOns")
+        .join("OldBigAddon");
+    std::fs::create_dir_all(&old_addon_dir).unwrap();
+    std::fs::write(old_addon_dir.join("OldBigAddon.toc"), "## Title: OldBigAddon
+").unwrap();
+    std::fs::write(old_addon_dir.join("data.lua"), vec![b'X'; 64_000]).unwrap();
+
+    let provider = LocalDirProvider::new(&cloud_dir).unwrap();
+    let crypto = CryptoConfig::none();
+
+    let mut cfg_kayle = AppConfig::default();
+    cfg_kayle.machine_name = "KAYLE".into();
+    cfg_kayle.wow_root = Some(pc_kayle.clone());
+
+    // 1. KAYLE backs up both accounts, with Settings + AddOns for 12345678#1
+    let r1 = backup_account_with_options(
+        &provider,
+        &pc_kayle,
+        "_retail_",
+        "12345678#1",
+        None,
+        &mut cfg_kayle,
+        &crypto,
+        BackupOptions {
+            mode: BackupMode::SettingsAndAddons,
+            force_overwrite: false,
+            clean_replace: true,
+            prune_other_accounts: vec![],
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(r1.uploaded_blobs >= 1);
+
+    let m1 = fetch_cloud_manifest(&provider, &r1.manifest_path).await.unwrap();
+    assert!(
+        m1.files.keys().any(|k| k.contains("Interface/AddOns/OldBigAddon")),
+        "SettingsAndAddons must include Interface/AddOns files"
+    );
+
+    let _r_old = backup_account_with_options(
+        &provider,
+        &pc_kayle,
+        "_retail_",
+        "99999999#2",
+        None,
+        &mut cfg_kayle,
+        &crypto,
+        BackupOptions {
+            mode: BackupMode::SettingsOnly,
+            force_overwrite: false,
+            clean_replace: true,
+            prune_other_accounts: vec![],
+        },
+        None,
+    )
+    .await
+    .unwrap();
+
+    let blobs_before = provider.list_blobs().await.unwrap();
+    assert!(blobs_before.len() >= 2);
+
+    // 2. Desktop PC (with diverged local state and no base hash) sees conflict in preview and fails without force_overwrite
+    let mut cfg_desktop = AppConfig::default();
+    cfg_desktop.machine_name = "Kayle-PC".into();
+    cfg_desktop.wow_root = Some(pc_desktop.clone());
+
+    let preview = get_backup_preview(&provider, &pc_desktop, "_retail_", "12345678#1", &cfg_desktop)
+        .await
+        .unwrap();
+    assert!(preview.conflict.is_some(), "Expected conflict preview against KAYLE");
+    assert_eq!(preview.conflict.as_ref().unwrap().cloud_source_machine, "KAYLE");
+    assert_eq!(preview.other_cloud_accounts.len(), 1);
+    assert_eq!(preview.other_cloud_accounts[0].account_id, "99999999#2");
+
+    let err = backup_account_with_options(
+        &provider,
+        &pc_desktop,
+        "_retail_",
+        "12345678#1",
+        None,
+        &mut cfg_desktop,
+        &crypto,
+        BackupOptions {
+            mode: BackupMode::SettingsOnly,
+            force_overwrite: false,
+            clean_replace: true,
+            prune_other_accounts: vec![],
+        },
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, VaultError::Conflict(_)));
+
+    // 3. Desktop PC confirms overwrite with SettingsOnly + prunes old unowned account 99999999#2
+    let r2 = backup_account_with_options(
+        &provider,
+        &pc_desktop,
+        "_retail_",
+        "12345678#1",
+        None,
+        &mut cfg_desktop,
+        &crypto,
+        BackupOptions {
+            mode: BackupMode::SettingsOnly,
+            force_overwrite: true,
+            clean_replace: true,
+            prune_other_accounts: vec!["_retail_::99999999#2".into()],
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(r2.pruned_accounts, 1);
+    assert!(r2.pruned_blobs >= 2, "Expected old AddOns & pruned account blobs to be deleted, got {}", r2.pruned_blobs);
+
+    let m2 = fetch_cloud_manifest(&provider, &r2.manifest_path).await.unwrap();
+    assert!(
+        !m2.files.keys().any(|k| k.starts_with("Interface/AddOns/")),
+        "SettingsOnly must NOT include Interface/AddOns files"
+    );
+
+    // Only 12345678#1 remains in cloud index and only its current blobs & manifest remain on disk
+    let cloud_accs = list_cloud_accounts(&provider, Some(&pc_desktop)).await.unwrap();
+    assert_eq!(cloud_accs.len(), 1);
+    assert_eq!(cloud_accs[0].account_id, "12345678#1");
+
+    let snaps_main = provider.list_snapshots("_retail_", "12345678#1").await.unwrap();
+    assert_eq!(snaps_main.len(), 1);
+    let snaps_old = provider.list_snapshots("_retail_", "99999999#2").await.unwrap();
+    assert!(snaps_old.is_empty());
+
+    let blobs_after = provider.list_blobs().await.unwrap();
+    assert_eq!(blobs_after.len(), m2.chunks.len());
+
+    // 4. Standalone delete_cloud_account removes the remaining account and its blobs cleanly
+    let del = delete_cloud_account(&provider, "_retail_", "12345678#1").await.unwrap();
+    assert_eq!(del.deleted_account_key, "_retail_::12345678#1");
+    assert_eq!(del.pruned_blobs, m2.chunks.len());
+    assert!(provider.list_blobs().await.unwrap().is_empty());
+    assert!(list_cloud_accounts(&provider, Some(&pc_desktop)).await.unwrap().is_empty());
+}

@@ -5,6 +5,7 @@
     AccountSummary,
     AddOnsScanResult,
     AppBootstrapState,
+    BackupOptions,
     RestoreOptions,
     RollbackReceipt,
     SyncConfirmationPayload,
@@ -36,6 +37,7 @@
   import AddonsView from "./components/AddonsView.svelte";
   import SettingsTreeBrowser from "./components/SettingsTreeBrowser.svelte";
   import SyncModal from "./components/SyncModal.svelte";
+  import BackupModal from "./components/BackupModal.svelte";
   import RollbacksView from "./components/RollbacksView.svelte";
   import SettingsView from "./components/SettingsView.svelte";
   import ChangelogView from "./components/ChangelogView.svelte";
@@ -57,6 +59,7 @@
   let rollbacks = $state<RollbackReceipt[]>([]);
   let initialTreeRelPath = $state<string | null>(null);
   let activeDiff = $state<SyncDiff | null>(null);
+  let showBackupModal = $state(false);
   let armoryTarget = $state<{ region: string; realm: string; name: string } | null>(null);
   let busy = $state(false);
   let refreshing = $state(false);
@@ -111,6 +114,8 @@
           return { label: "Preparing backup...", tone: "blue" };
         case "uploading":
           return { label: "Uploading " + pct + "%" + eta, tone: "blue" };
+        case "cleaning":
+          return { label: "Cleaning old cloud files...", tone: "blue" };
         case "done":
           return { label: "Synced", tone: "emerald" };
         case "error":
@@ -211,12 +216,21 @@
     await refreshAll();
   }
 
-  async function handleBackupNow(force = false) {
+  async function handleExecuteBackup(options: BackupOptions) {
     if (!selectedAccount) return;
+    showBackupModal = false;
     busy = true;
     banner = null;
     try {
-      const res = await runBackup(selectedAccount.flavor, selectedAccount.account_id, force);
+      const res = await runBackup(selectedAccount.flavor, selectedAccount.account_id, options);
+      const cleanupParts: string[] = [];
+      if ((res.pruned_blobs ?? 0) > 0) {
+        cleanupParts.push((res.pruned_blobs ?? 0) + " old bundle(s) deleted");
+      }
+      if ((res.pruned_accounts ?? 0) > 0) {
+        cleanupParts.push((res.pruned_accounts ?? 0) + " old account(s) removed");
+      }
+      const cleanupSuffix = cleanupParts.length > 0 ? " - " + cleanupParts.join(", ") : "";
       banner = {
         tone: "emerald",
         text:
@@ -226,15 +240,29 @@
           res.deduplicated_blobs +
           " deduplicated (" +
           res.total_files +
-          " files).",
+          " files" +
+          cleanupSuffix +
+          ").",
       };
       activeDiff = null;
       await refreshAll();
     } catch (e) {
+      syncProgress = null;
       banner = { tone: "crimson", text: String(e) };
     } finally {
       busy = false;
     }
+  }
+
+  async function handleBackupNow(force = false) {
+    if (!selectedAccount) return;
+    const includeAddons = Boolean(bootstrap?.config.backup_scope.addons_files);
+    await handleExecuteBackup({
+      mode: includeAddons ? "settings_and_addons" : "settings_only",
+      force_overwrite: force,
+      clean_replace: true,
+      prune_other_accounts: [],
+    });
   }
 
   async function handleToggleIncludeAddons(enabled: boolean) {
@@ -325,6 +353,7 @@
       }
       await refreshAll();
     } catch (e) {
+      syncProgress = null;
       banner = { tone: "crimson", text: String(e) };
     } finally {
       busy = false;
@@ -357,6 +386,11 @@
       refreshAll();
     }).then((u) => unsubs.push(u));
     listen<SyncProgress>("sync-progress", (ev) => {
+      if (ev.payload.phase === "error") {
+        syncProgress = null;
+        banner = { tone: "crimson", text: ev.payload.message };
+        return;
+      }
       syncProgress = ev.payload;
       if (ev.payload.phase === "done") {
         refreshAll();
@@ -478,7 +512,7 @@
               mainCharTemplate={selectedKey ? (bootstrap.config.main_character_per_account[selectedKey] ?? null) : null}
               onToggleMainAccount={() => handleSetMainAccount(selectedKey === bootstrap?.config.main_account_key ? null : selectedKey)}
               onRefresh={handleManualRefresh}
-              onBackupNow={() => handleBackupNow(false)}
+              onBackupNow={() => (showBackupModal = true)}
               onOpenCompare={handleOpenCompare}
               onOpenTreeFile={(rel) => {
                 initialTreeRelPath = rel;
@@ -586,6 +620,20 @@
         initialRealm={armoryTarget.realm}
         initialName={armoryTarget.name}
         onClose={() => (armoryTarget = null)}
+      />
+    {/if}
+
+    {#if showBackupModal && selectedAccount}
+      <BackupModal
+        account={selectedAccount}
+        {cloudProviderLabel}
+        {busy}
+        onClose={() => (showBackupModal = false)}
+        onStartBackup={handleExecuteBackup}
+        onOpenCompare={() => {
+          showBackupModal = false;
+          handleOpenCompare();
+        }}
       />
     {/if}
 

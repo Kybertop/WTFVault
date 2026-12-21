@@ -266,6 +266,54 @@ export interface SyncDiff {
   guard_alert: GuardAlert | null;
 }
 
+export type BackupMode = "settings_only" | "settings_and_addons";
+
+export interface BackupOptions {
+  mode: BackupMode;
+  force_overwrite: boolean;
+  clean_replace: boolean;
+  prune_other_accounts: string[];
+}
+
+export interface CloudAccountSummary {
+  account_key: string;
+  flavor: string;
+  account_id: string;
+  nickname: string | null;
+  source_machine_name: string;
+  last_updated_utc: string;
+  saved_vars_count: number;
+  total_uncompressed_bytes: number;
+  addon_count: number;
+  exists_locally: boolean;
+}
+
+export interface BackupConflictInfo {
+  state: SyncState;
+  cloud_hash: string;
+  cloud_source_machine: string;
+  cloud_timestamp_utc: string;
+  cloud_saved_vars_count: number;
+  cloud_bytes: number;
+}
+
+export interface BackupPreview {
+  flavor: string;
+  account_id: string;
+  conflict: BackupConflictInfo | null;
+  guard_alert: GuardAlert | null;
+  current_cloud_account: CloudAccountSummary | null;
+  other_cloud_accounts: CloudAccountSummary[];
+  default_include_addons: boolean;
+  local_addons_count: number;
+  local_addons_bytes: number;
+}
+
+export interface CloudDeleteResult {
+  deleted_account_key: string;
+  pruned_blobs: number;
+}
+
 export interface BackupResult {
   manifest_path: string;
   manifest_hash: string;
@@ -273,6 +321,9 @@ export interface BackupResult {
   deduplicated_blobs: number;
   total_files: number;
   total_uncompressed_bytes: number;
+  pruned_blobs?: number;
+  pruned_manifests?: number;
+  pruned_accounts?: number;
 }
 
 export interface RestoreOptions {

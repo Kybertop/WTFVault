@@ -29,8 +29,10 @@ use wtfvault_core::wow::discovery::{
     DetectedWowInstallation, FlavorInfo,
 };
 use wtfvault_core::{
-    backup_account_with_progress, compare_account_with_cloud, pull_portable_settings,
-    push_portable_settings, restore_account_from_cloud_with_progress, BackupResult,
+    backup_account_with_options, compare_account_with_cloud, delete_cloud_account,
+    get_backup_preview, list_cloud_accounts, pull_portable_settings, push_portable_settings,
+    restore_account_from_cloud_with_progress, BackupOptions, BackupPreview, BackupResult,
+    CloudAccountSummary, CloudDeleteResult,
 };
 
 pub const EMBEDDED_ADDON_VERSION: &str = "0.2.2";
@@ -473,12 +475,58 @@ pub async fn compare_with_cloud(
 }
 
 #[tauri::command]
+pub async fn get_backup_preview_cmd(
+    state: State<'_, Arc<AppState>>,
+    flavor: String,
+    account_id: String,
+) -> Result<BackupPreview, String> {
+    let cfg = state.config.lock().await.clone();
+    let wow_root = cfg
+        .wow_root
+        .clone()
+        .ok_or_else(|| "WoW installation path is not configured".to_string())?;
+    let provider = state.resolve_provider(&cfg)?;
+    get_backup_preview(provider.as_ref(), &wow_root, &flavor, &account_id, &cfg)
+        .await
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub async fn list_cloud_accounts_cmd(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<CloudAccountSummary>, String> {
+    let cfg = state.config.lock().await.clone();
+    let provider = state.resolve_provider(&cfg)?;
+    list_cloud_accounts(provider.as_ref(), cfg.wow_root.as_deref())
+        .await
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub async fn delete_cloud_account_cmd(
+    state: State<'_, Arc<AppState>>,
+    flavor: String,
+    account_id: String,
+) -> Result<CloudDeleteResult, String> {
+    let mut cfg = state.config.lock().await.clone();
+    let provider = state.resolve_provider(&cfg)?;
+    let res = delete_cloud_account(provider.as_ref(), &flavor, &account_id)
+        .await
+        .map_err(map_err)?;
+    let key = AppConfig::account_key(&flavor, &account_id);
+    cfg.account_sync_states.remove(&key);
+    cfg.base_manifest_hashes.remove(&key);
+    state.save_config(cfg).await;
+    Ok(res)
+}
+
+#[tauri::command]
 pub async fn run_backup(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     flavor: String,
     account_id: String,
-    force_overwrite: bool,
+    options: BackupOptions,
 ) -> Result<BackupResult, String> {
     let (mut cfg, pass, data_dir) = state.snapshot_context().await;
     let wow_root = cfg
@@ -493,7 +541,7 @@ pub async fn run_backup(
     let progress_cb = Arc::new(move |p: SyncProgress| {
         let _ = app_emit.emit("sync-progress", &p);
     });
-    let res = backup_account_with_progress(
+    let res = backup_account_with_options(
         provider.as_ref(),
         &wow_root,
         &flavor,
@@ -501,7 +549,7 @@ pub async fn run_backup(
         Some(&data_dir),
         &mut cfg,
         &crypto,
-        force_overwrite,
+        options,
         Some(progress_cb),
     )
     .await;
@@ -510,26 +558,7 @@ pub async fn run_backup(
             state.save_config(cfg).await;
             Ok(ok)
         }
-        Err(e) => {
-            let msg = e.to_string();
-            let _ = app.emit(
-                "sync-progress",
-                &SyncProgress {
-                    account_key: AppConfig::account_key(&flavor, &account_id),
-                    operation: "backup".into(),
-                    phase: "error".into(),
-                    percent: 0.0,
-                    completed_bytes: 0,
-                    total_bytes: 0,
-                    completed_items: 0,
-                    total_items: 0,
-                    speed_bytes_per_sec: 0,
-                    eta_seconds: None,
-                    message: msg.clone(),
-                },
-            );
-            Err(msg)
-        }
+        Err(e) => Err(e.to_string()),
     }
 }
 

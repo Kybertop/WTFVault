@@ -584,4 +584,73 @@ impl CloudProvider for GoogleDriveProvider {
         names.sort();
         Ok(names)
     }
+
+    async fn list_blobs(&self) -> Result<Vec<String>> {
+        let token = self.valid_access_token().await?;
+        let parent_id = self.ensure_root_folder(&token).await?;
+        let q = format!("name contains 'blobs/' and '{parent_id}' in parents and trashed = false");
+        let resp = self
+            .http
+            .get(format!("{DRIVE_API_BASE}/files"))
+            .bearer_auth(&token)
+            .query(&[
+                ("q", q.as_str()),
+                ("spaces", self.space_name()),
+                ("fields", "files(id,name)"),
+                ("pageSize", "1000"),
+            ])
+            .send()
+            .await
+            .map_err(|e| VaultError::Cloud(e.to_string()))?;
+        let list: DriveFileList = resp
+            .json()
+            .await
+            .map_err(|e| VaultError::Cloud(e.to_string()))?;
+        let mut seen = std::collections::BTreeSet::new();
+        for f in list.files {
+            if let Some(fname) = f.name.rsplit('/').next() {
+                if let Some(sha) = fname.strip_suffix(".zst") {
+                    seen.insert(sha.to_string());
+                }
+            }
+        }
+        Ok(seen.into_iter().collect())
+    }
+
+    async fn delete_blob(&self, sha256: &str) -> Result<()> {
+        let token = self.valid_access_token().await?;
+        let parent_id = self.ensure_root_folder(&token).await?;
+        let key = SnapshotManifest::blob_remote_path(sha256);
+        if let Some(file_id) = self.find_file_by_key(&token, &parent_id, &key).await? {
+            let _ = self
+                .http
+                .delete(format!("{DRIVE_API_BASE}/files/{file_id}"))
+                .bearer_auth(&token)
+                .send()
+                .await;
+        }
+        Ok(())
+    }
+
+    async fn delete_manifest(&self, path: &str) -> Result<()> {
+        let token = self.valid_access_token().await?;
+        let parent_id = self.ensure_root_folder(&token).await?;
+        if let Some(file_id) = self.find_file_by_key(&token, &parent_id, path).await? {
+            let _ = self
+                .http
+                .delete(format!("{DRIVE_API_BASE}/files/{file_id}"))
+                .bearer_auth(&token)
+                .send()
+                .await;
+        }
+        Ok(())
+    }
+
+    async fn delete_account_snapshots_dir(&self, flavor: &str, account_id: &str) -> Result<()> {
+        let manifests = self.list_snapshots(flavor, account_id).await?;
+        for m in manifests {
+            let _ = self.delete_manifest(&m).await;
+        }
+        Ok(())
+    }
 }

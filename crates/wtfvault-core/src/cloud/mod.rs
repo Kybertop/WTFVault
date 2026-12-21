@@ -34,6 +34,19 @@ pub trait CloudProvider: Send + Sync {
     async fn put_manifest(&self, path: &str, data: &[u8]) -> Result<()>;
     async fn get_manifest(&self, path: &str) -> Result<Vec<u8>>;
     async fn list_snapshots(&self, flavor: &str, account_id: &str) -> Result<Vec<String>>;
+    async fn list_blobs(&self) -> Result<Vec<String>>;
+    async fn delete_blob(&self, sha256: &str) -> Result<()>;
+    async fn delete_blobs(&self, sha256s: &[String]) -> Result<usize> {
+        let mut deleted = 0usize;
+        for sha in sha256s {
+            if self.delete_blob(sha).await.is_ok() {
+                deleted += 1;
+            }
+        }
+        Ok(deleted)
+    }
+    async fn delete_manifest(&self, path: &str) -> Result<()>;
+    async fn delete_account_snapshots_dir(&self, flavor: &str, account_id: &str) -> Result<()>;
 }
 
 pub use google_drive::{GoogleDriveProvider, GoogleOAuthPending, StoredOAuthTokens};

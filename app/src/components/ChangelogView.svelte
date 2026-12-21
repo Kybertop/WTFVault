@@ -3,9 +3,24 @@
   import type { ChangelogRelease } from "../lib/types";
   import { getChangelog, openExternalUrl } from "../lib/api";
 
-  const CURRENT_VERSION = "0.3.7";
+  const CURRENT_VERSION = "0.3.8";
 
   const OFFLINE_FALLBACK: ChangelogRelease[] = [
+    {
+      tag_name: "v0.3.8",
+      version: "0.3.8",
+      name: "WTFVault v0.3.8",
+      published_at: "2026-12-21T22:55:00Z",
+      html_url: "https://github.com/Kybertop/WTFVault/releases/tag/v0.3.8",
+      body: [
+        "### Interactive Backup Now, Clean Cloud Mirror & Conflict Resolution",
+        "- Clicking **Backup Now** now opens an interactive modal scoped strictly to the selected account, letting you choose **Settings Only (WTF & SavedVariables)** or **Settings + AddOns (Clean Mirror)**.",
+        "- Built-in conflict resolution: when another PC has a newer or diverged cloud snapshot, the Backup modal shows its details with an explicit **Overwrite & Backup** confirmation checkbox (plus a 1-click **Compare & Restore** shortcut) instead of failing on a dead-end error.",
+        "- Automatic post-commit cloud cleanup: superseded snapshots and old AddOn bundles/chunks are automatically deleted from MEGA/cloud after each new backup commits (true clean mirror, no cumulative storage bloat).",
+        "- Old/unowned cloud account cleanup: delete stale accounts directly inside the Backup modal or from **Cloud & Security -> Accounts Stored in Cloud**, freeing their manifests and orphaned bundles automatically.",
+        "- Background auto-sync now only tracks accounts already in cloud or set as Main Account, and duplicate sync error banners are fixed (single clean banner).",
+      ].join("\n"),
+    },
     {
       tag_name: "v0.3.7",
       version: "0.3.7",

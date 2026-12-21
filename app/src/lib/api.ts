@@ -6,7 +6,11 @@ import type {
   AppBootstrapState,
   AppConfig,
   AuthStatus,
+  BackupOptions,
+  BackupPreview,
   BackupResult,
+  CloudAccountSummary,
+  CloudDeleteResult,
   CharCloneResult,
   GhostCleanupResult,
   ClearScope,
@@ -234,12 +238,31 @@ export async function compareWithCloud(flavor: string, accountId: string): Promi
   return invoke("compare_with_cloud", { flavor, accountId });
 }
 
+export async function getBackupPreview(
+  flavor: string,
+  accountId: string
+): Promise<BackupPreview> {
+  return invoke("get_backup_preview_cmd", { flavor, accountId });
+}
+
+export async function listCloudAccounts(): Promise<CloudAccountSummary[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke("list_cloud_accounts_cmd");
+}
+
+export async function deleteCloudAccount(
+  flavor: string,
+  accountId: string
+): Promise<CloudDeleteResult> {
+  return invoke("delete_cloud_account_cmd", { flavor, accountId });
+}
+
 export async function runBackup(
   flavor: string,
   accountId: string,
-  forceOverwrite: boolean
+  options: BackupOptions
 ): Promise<BackupResult> {
-  return invoke("run_backup", { flavor, accountId, forceOverwrite });
+  return invoke("run_backup", { flavor, accountId, options });
 }
 
 export async function runRestore(

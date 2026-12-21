@@ -1,7 +1,10 @@
 <script lang="ts">
-  import type { AppBootstrapState, BackupScope, CloudProviderKind, UpdateInfo } from "../lib/types";
-  import { formatBytes } from "../lib/format";
+  import { onMount } from "svelte";
+  import type { AppBootstrapState, BackupScope, CloudAccountSummary, CloudProviderKind, UpdateInfo } from "../lib/types";
+  import { formatBytes, formatTimestamp } from "../lib/format";
   import {
+    deleteCloudAccount,
+    listCloudAccounts,
     googleDriveLogin,
     googleDriveLogout,
     megaLogin,
@@ -60,6 +63,51 @@
   let statusMsg = $state<string | null>(null);
   let errorMsg = $state<string | null>(null);
   let busy = $state(false);
+  let cloudAccounts = $state<CloudAccountSummary[]>([]);
+  let loadingCloudAccounts = $state(false);
+  let confirmDeleteKey = $state<string | null>(null);
+
+  async function refreshCloudAccounts() {
+    if (!bootstrap.cloud_auth.connected) {
+      cloudAccounts = [];
+      return;
+    }
+    loadingCloudAccounts = true;
+    try {
+      cloudAccounts = await listCloudAccounts();
+    } catch {
+      cloudAccounts = [];
+    } finally {
+      loadingCloudAccounts = false;
+    }
+  }
+
+  async function handleDeleteCloudAccount(acc: CloudAccountSummary) {
+    busy = true;
+    errorMsg = null;
+    statusMsg = null;
+    try {
+      const res = await deleteCloudAccount(acc.flavor, acc.account_id);
+      confirmDeleteKey = null;
+      await refreshCloudAccounts();
+      await onRefresh();
+      statusMsg =
+        "Deleted " +
+        acc.account_id +
+        " (" +
+        acc.flavor +
+        ") from cloud" +
+        (res.pruned_blobs > 0 ? " and freed " + res.pruned_blobs + " old bundle(s)." : ".");
+    } catch (e) {
+      errorMsg = String(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  onMount(() => {
+    refreshCloudAccounts();
+  });
 
   $effect(() => {
     wowRoot = bootstrap.config.wow_root ?? "";
@@ -306,6 +354,84 @@
       </button>
     </div>
   </div>
+
+  <!-- Accounts Stored in Cloud -->
+  {#if bootstrap.cloud_auth.connected}
+    <section class="vault-card rounded-lg p-5 space-y-3">
+      <div class="flex items-center justify-between gap-3">
+        <div>
+          <h2 class="text-[14px] font-semibold text-[#EDEFF5]">Accounts Stored in Cloud</h2>
+          <p class="text-[12px] text-[#8E95A5]">
+            Remove old or unowned WoW accounts from cloud storage. Unreferenced bundles and AddOn archives are deleted automatically.
+          </p>
+        </div>
+        <button
+          onclick={refreshCloudAccounts}
+          disabled={loadingCloudAccounts || busy}
+          class="px-2.5 py-1 rounded-md bg-[#161920] hover:bg-[#1E232D] border border-white/[0.08] text-[11.5px] text-[#EDEFF5] disabled:opacity-40"
+        >
+          {loadingCloudAccounts ? "Loading..." : "Refresh"}
+        </button>
+      </div>
+
+      {#if loadingCloudAccounts && cloudAccounts.length === 0}
+        <div class="text-[12px] text-[#8E95A5] py-2">Loading cloud accounts...</div>
+      {:else if cloudAccounts.length === 0}
+        <div class="text-[12px] text-[#8E95A5] py-2">No accounts are currently backed up in cloud storage.</div>
+      {:else}
+        <div class="divide-y divide-white/[0.06] rounded-md border border-white/[0.06] bg-[#111318] overflow-hidden">
+          {#each cloudAccounts as acc}
+            <div class="px-3.5 py-2.5 flex items-center justify-between gap-3 text-[12px]">
+              <div class="min-w-0">
+                <div class="flex items-center gap-2">
+                  <span class="font-mono-code font-medium text-[#EDEFF5]">
+                    {acc.nickname ? acc.nickname + " (" + acc.account_id + ")" : acc.account_id}
+                  </span>
+                  <span class="text-[10.5px] font-mono-code px-1.5 py-0.5 rounded bg-white/[0.05] text-[#8E95A5]">
+                    {acc.flavor}
+                  </span>
+                  {#if !acc.exists_locally}
+                    <span class="text-[10px] px-1.5 py-0.5 rounded bg-[#E5A93B]/10 text-[#E5A93B] border border-[#E5A93B]/25">
+                      Not on this PC
+                    </span>
+                  {/if}
+                </div>
+                <div class="text-[11px] text-[#8E95A5] mt-0.5">
+                  From {acc.source_machine_name} · {formatTimestamp(acc.last_updated_utc)} · {acc.saved_vars_count} SavedVariables · {formatBytes(acc.total_uncompressed_bytes)}
+                </div>
+              </div>
+              <div class="shrink-0 flex items-center gap-1.5">
+                {#if confirmDeleteKey === acc.account_key}
+                  <button
+                    onclick={() => handleDeleteCloudAccount(acc)}
+                    disabled={busy}
+                    class="px-2.5 py-1 rounded bg-[#E55353] hover:bg-[#d44444] text-[#0B0C0F] font-semibold text-[11px] disabled:opacity-40"
+                  >
+                    Confirm Delete
+                  </button>
+                  <button
+                    onclick={() => (confirmDeleteKey = null)}
+                    disabled={busy}
+                    class="px-2 py-1 rounded bg-[#161920] border border-white/[0.08] text-[#8E95A5] hover:text-[#EDEFF5] text-[11px]"
+                  >
+                    Cancel
+                  </button>
+                {:else}
+                  <button
+                    onclick={() => (confirmDeleteKey = acc.account_key)}
+                    disabled={busy}
+                    class="px-2.5 py-1 rounded bg-[#E55353]/10 hover:bg-[#E55353]/20 border border-[#E55353]/30 text-[#E55353] text-[11px] font-medium disabled:opacity-40"
+                  >
+                    Delete from Cloud
+                  </button>
+                {/if}
+              </div>
+            </div>
+          {/each}
+        </div>
+      {/if}
+    </section>
+  {/if}
 
   <!-- MEGA Cloud Drive (Primary Recommended) -->
   <section class="vault-card rounded-lg p-5 space-y-3 border border-[#5B8DEF]/30">

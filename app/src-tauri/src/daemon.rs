@@ -253,9 +253,19 @@ async fn run_auto_sync_cycle(app: &AppHandle, state: &Arc<AppState>) {
         .map(CryptoConfig::with_passphrase)
         .unwrap_or_else(CryptoConfig::none);
 
+    let cloud_index = provider.get_index().await.ok().flatten();
     for flavor in discover_flavors(&wow_root) {
         if let Ok(accounts) = discover_accounts(&wow_root, &flavor.id, &cfg) {
             for acc in accounts {
+                let acc_key = AppConfig::account_key(&flavor.id, &acc.account_id);
+                let is_tracked_in_cloud = cloud_index
+                    .as_ref()
+                    .map(|idx| idx.accounts.contains_key(&acc_key))
+                    .unwrap_or(false);
+                let is_main = cfg.main_account_key.as_deref() == Some(acc_key.as_str());
+                if !is_tracked_in_cloud && !is_main {
+                    continue;
+                }
                 let Ok(diff) = compare_account_with_cloud(
                     provider.as_ref(),
                     &wow_root,

@@ -128,4 +128,53 @@ impl CloudProvider for LocalDirProvider {
         out.sort();
         Ok(out)
     }
+
+    async fn list_blobs(&self) -> Result<Vec<String>> {
+        let mut seen = std::collections::BTreeSet::new();
+        for sub in ["bundles", "blobs"] {
+            let dir = self.resolve(sub);
+            if !dir.is_dir() {
+                continue;
+            }
+            for entry in WalkDir::new(&dir).into_iter().filter_map(|e| e.ok()) {
+                if !entry.path().is_file() {
+                    continue;
+                }
+                if let Some(name) = entry.file_name().to_str() {
+                    if let Some(sha) = name.strip_suffix(".zst") {
+                        seen.insert(sha.to_string());
+                    }
+                }
+            }
+        }
+        Ok(seen.into_iter().collect())
+    }
+
+    async fn delete_blob(&self, sha256: &str) -> Result<()> {
+        let legacy = self.resolve(&SnapshotManifest::blob_remote_path(sha256));
+        if legacy.is_file() {
+            let _ = std::fs::remove_file(&legacy);
+        }
+        let bundle = self.resolve(&format!("bundles/{sha256}.zst"));
+        if bundle.is_file() {
+            let _ = std::fs::remove_file(&bundle);
+        }
+        Ok(())
+    }
+
+    async fn delete_manifest(&self, path: &str) -> Result<()> {
+        let p = self.resolve(path);
+        if p.is_file() {
+            let _ = std::fs::remove_file(&p);
+        }
+        Ok(())
+    }
+
+    async fn delete_account_snapshots_dir(&self, flavor: &str, account_id: &str) -> Result<()> {
+        let dir = self.resolve(&format!("snapshots/{flavor}/{account_id}"));
+        if dir.is_dir() {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        Ok(())
+    }
 }

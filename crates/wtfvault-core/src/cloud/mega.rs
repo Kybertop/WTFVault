@@ -500,6 +500,135 @@ impl CloudProvider for MegaProvider {
         paths.sort();
         Ok(paths)
     }
+
+    async fn list_blobs(&self) -> Result<Vec<String>> {
+        let mut guard = self.session.lock().await;
+        let sess = Self::ensure_session_locked(&mut guard).await?;
+        let mut seen = std::collections::BTreeSet::new();
+
+        let bundle_dirs = vec![ROOT_FOLDER_NAME.to_string(), "bundles".to_string()];
+        if let Some(folder) = Self::find_node_by_segments(&sess.nodes, &bundle_dirs, None) {
+            for h in folder.children() {
+                if let Some(n) = sess.nodes.get_node_by_handle(h) {
+                    if n.kind() == NodeKind::File {
+                        if let Some(sha) = n.name().strip_suffix(".zst") {
+                            seen.insert(sha.to_string());
+                        }
+                    }
+                }
+            }
+        }
+
+        let legacy_dirs = vec![ROOT_FOLDER_NAME.to_string(), "blobs".to_string()];
+        if let Some(blobs_folder) = Self::find_node_by_segments(&sess.nodes, &legacy_dirs, None) {
+            for sub_h in blobs_folder.children() {
+                if let Some(sub) = sess.nodes.get_node_by_handle(sub_h) {
+                    if sub.kind() == NodeKind::Folder {
+                        for h in sub.children() {
+                            if let Some(n) = sess.nodes.get_node_by_handle(h) {
+                                if n.kind() == NodeKind::File {
+                                    if let Some(sha) = n.name().strip_suffix(".zst") {
+                                        seen.insert(sha.to_string());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok(seen.into_iter().collect())
+    }
+
+    async fn delete_blob(&self, sha256: &str) -> Result<()> {
+        let _ = self.delete_blobs(&[sha256.to_string()]).await?;
+        Ok(())
+    }
+
+    async fn delete_blobs(&self, sha256s: &[String]) -> Result<usize> {
+        if sha256s.is_empty() {
+            return Ok(0);
+        }
+        let mut guard = self.session.lock().await;
+        let sess = Self::ensure_session_locked(&mut guard).await?;
+        let mut handles_to_delete: Vec<String> = Vec::new();
+        for sha256 in sha256s {
+            let (dirs, file_name) = mega_blob_segments(sha256);
+            if let Some(node) = Self::find_node_by_segments(&sess.nodes, &dirs, Some(&file_name)) {
+                handles_to_delete.push(node.handle().to_string());
+            }
+            let (ldirs, lname) = mega_legacy_blob_segments(sha256);
+            if let Some(node) = Self::find_node_by_segments(&sess.nodes, &ldirs, Some(&lname)) {
+                handles_to_delete.push(node.handle().to_string());
+            }
+        }
+
+        let mut deleted = 0usize;
+        for h in handles_to_delete {
+            if let Some(node) = sess.nodes.get_node_by_handle(&h) {
+                if sess.client.delete_node(node).await.is_ok() {
+                    deleted += 1;
+                }
+            }
+        }
+
+        if deleted > 0 {
+            if let Ok(refreshed) = sess.client.fetch_own_nodes().await {
+                sess.nodes = refreshed;
+            }
+        }
+        Ok(deleted)
+    }
+
+    async fn delete_manifest(&self, path: &str) -> Result<()> {
+        let (dirs, file_name) = mega_manifest_segments(path);
+        let mut guard = self.session.lock().await;
+        let sess = Self::ensure_session_locked(&mut guard).await?;
+        let handle = Self::find_node_by_segments(&sess.nodes, &dirs, Some(&file_name))
+            .map(|n| n.handle().to_string());
+        if let Some(h) = handle {
+            if let Some(node) = sess.nodes.get_node_by_handle(&h) {
+                sess.client
+                    .delete_node(node)
+                    .await
+                    .map_err(|e| VaultError::Cloud(format!("MEGA delete_manifest({path}) failed: {e}")))?;
+                if let Ok(refreshed) = sess.client.fetch_own_nodes().await {
+                    sess.nodes = refreshed;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn delete_account_snapshots_dir(&self, flavor: &str, account_id: &str) -> Result<()> {
+        let dirs = vec![
+            ROOT_FOLDER_NAME.to_string(),
+            "snapshots".to_string(),
+            flavor.to_string(),
+            account_id.to_string(),
+        ];
+        let mut guard = self.session.lock().await;
+        let sess = Self::ensure_session_locked(&mut guard).await?;
+        let handle = Self::find_node_by_segments(&sess.nodes, &dirs, None)
+            .map(|n| n.handle().to_string());
+        if let Some(h) = handle {
+            if let Some(node) = sess.nodes.get_node_by_handle(&h) {
+                sess.client
+                    .delete_node(node)
+                    .await
+                    .map_err(|e| {
+                        VaultError::Cloud(format!(
+                            "MEGA delete_account_snapshots_dir({flavor}/{account_id}) failed: {e}"
+                        ))
+                    })?;
+                if let Ok(refreshed) = sess.client.fetch_own_nodes().await {
+                    sess.nodes = refreshed;
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

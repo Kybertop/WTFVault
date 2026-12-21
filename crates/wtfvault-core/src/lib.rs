@@ -10,10 +10,10 @@ pub mod updater;
 pub mod wow;
 
 use crate::cloud::CloudProvider;
-use crate::config::{AccountSyncState, AppConfig, PortableVaultSettings};
+use crate::config::{AccountSyncState, AddOnsSyncMode, AppConfig, PortableVaultSettings};
 use crate::error::{Result, VaultError};
 use crate::safety::conflict::{compute_sync_diff, SyncDiff, SyncState};
-use crate::safety::guards::{evaluate_empty_account_guard, ProcessChecker};
+use crate::safety::guards::{evaluate_empty_account_guard, GuardAlert, ProcessChecker};
 use crate::safety::restore::{restore_snapshot_with_progress, RestoreOptions, RollbackReceipt};
 use crate::storage::bundle::{
     checkpoint_path, load_checkpoint, pack_bundle_chunks, remove_checkpoint, save_checkpoint,
@@ -23,10 +23,89 @@ use crate::storage::crypto::{compress_zstd, decompress_zstd, CryptoConfig};
 use crate::storage::snapshot::{
     build_local_snapshot, AccountIndexEntry, CloudIndex, SnapshotHistoryEntry, SnapshotManifest,
 };
-use chrono::Utc;
+use crate::wow::addons::scan_addons_dir;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Instant;
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackupMode {
+    SettingsOnly,
+    SettingsAndAddons,
+    ConfigDefault,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BackupOptions {
+    pub mode: BackupMode,
+    #[serde(default)]
+    pub force_overwrite: bool,
+    #[serde(default = "default_true")]
+    pub clean_replace: bool,
+    #[serde(default)]
+    pub prune_other_accounts: Vec<String>,
+}
+
+impl Default for BackupOptions {
+    fn default() -> Self {
+        Self {
+            mode: BackupMode::SettingsOnly,
+            force_overwrite: false,
+            clean_replace: true,
+            prune_other_accounts: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CloudAccountSummary {
+    pub account_key: String,
+    pub flavor: String,
+    pub account_id: String,
+    pub nickname: Option<String>,
+    pub source_machine_name: String,
+    pub last_updated_utc: DateTime<Utc>,
+    pub saved_vars_count: usize,
+    pub total_uncompressed_bytes: u64,
+    pub addon_count: usize,
+    pub exists_locally: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BackupConflictInfo {
+    pub state: SyncState,
+    pub cloud_hash: String,
+    pub cloud_source_machine: String,
+    pub cloud_timestamp_utc: DateTime<Utc>,
+    pub cloud_saved_vars_count: usize,
+    pub cloud_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BackupPreview {
+    pub flavor: String,
+    pub account_id: String,
+    pub conflict: Option<BackupConflictInfo>,
+    pub guard_alert: Option<GuardAlert>,
+    pub current_cloud_account: Option<CloudAccountSummary>,
+    pub other_cloud_accounts: Vec<CloudAccountSummary>,
+    pub default_include_addons: bool,
+    pub local_addons_count: usize,
+    pub local_addons_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CloudDeleteResult {
+    pub deleted_account_key: String,
+    pub pruned_blobs: usize,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BackupResult {
@@ -36,11 +115,45 @@ pub struct BackupResult {
     pub deduplicated_blobs: usize,
     pub total_files: usize,
     pub total_uncompressed_bytes: u64,
+    #[serde(default)]
+    pub pruned_blobs: usize,
+    #[serde(default)]
+    pub pruned_manifests: usize,
+    #[serde(default)]
+    pub pruned_accounts: usize,
 }
 
 fn emit_progress(cb: &Option<ProgressCallback>, p: SyncProgress) {
     if let Some(f) = cb {
         f(p);
+    }
+}
+
+fn summarize_cloud_account(
+    key: &str,
+    entry: &AccountIndexEntry,
+    wow_root: Option<&Path>,
+) -> CloudAccountSummary {
+    let exists_locally = wow_root
+        .map(|root| {
+            root.join(&entry.flavor)
+                .join("WTF")
+                .join("Account")
+                .join(&entry.account_id)
+                .is_dir()
+        })
+        .unwrap_or(false);
+    CloudAccountSummary {
+        account_key: key.to_string(),
+        flavor: entry.flavor.clone(),
+        account_id: entry.account_id.clone(),
+        nickname: entry.nickname.clone(),
+        source_machine_name: entry.source_machine_name.clone(),
+        last_updated_utc: entry.last_updated_utc,
+        saved_vars_count: entry.saved_vars_count,
+        total_uncompressed_bytes: entry.total_uncompressed_bytes,
+        addon_count: entry.addon_names.len(),
+        exists_locally,
     }
 }
 
@@ -51,6 +164,168 @@ pub async fn fetch_cloud_manifest(
     let zst = provider.get_manifest(manifest_path).await?;
     let json = decompress_zstd(&zst)?;
     Ok(serde_json::from_slice(&json)?)
+}
+
+pub async fn list_cloud_accounts(
+    provider: &dyn CloudProvider,
+    wow_root: Option<&Path>,
+) -> Result<Vec<CloudAccountSummary>> {
+    let Some(index) = provider.get_index().await? else {
+        return Ok(Vec::new());
+    };
+    let mut out: Vec<CloudAccountSummary> = index
+        .accounts
+        .iter()
+        .map(|(k, e)| summarize_cloud_account(k, e, wow_root))
+        .collect();
+    out.sort_by(|a, b| b.last_updated_utc.cmp(&a.last_updated_utc));
+    Ok(out)
+}
+
+pub async fn get_backup_preview(
+    provider: &dyn CloudProvider,
+    wow_root: &Path,
+    flavor: &str,
+    account_id: &str,
+    config: &AppConfig,
+) -> Result<BackupPreview> {
+    let key = AppConfig::account_key(flavor, account_id);
+    let built = build_local_snapshot(wow_root, flavor, account_id, config, config.e2ee_enabled)?;
+    let index = provider.get_index().await?;
+
+    let flavor_root = wow_root.join(flavor);
+    let addons_scan = scan_addons_dir(&flavor_root);
+    let local_addons_count = addons_scan.addons.len();
+    let local_addons_bytes: u64 = addons_scan.addons.iter().map(|a| a.total_bytes).sum();
+
+    let mut current_cloud_account = None;
+    let mut other_cloud_accounts = Vec::new();
+    let mut conflict = None;
+    let mut guard_alert = None;
+
+    if let Some(idx) = index.as_ref() {
+        for (k, entry) in &idx.accounts {
+            let summary = summarize_cloud_account(k, entry, Some(wow_root));
+            if k == &key {
+                current_cloud_account = Some(summary);
+                guard_alert = evaluate_empty_account_guard(&built.manifest, entry);
+                let diff = compute_sync_diff(
+                    &built.manifest,
+                    Some(entry),
+                    None,
+                    config.base_manifest_hash(flavor, account_id),
+                );
+                if matches!(diff.state, SyncState::Conflict | SyncState::CloudAhead) {
+                    conflict = Some(BackupConflictInfo {
+                        state: diff.state,
+                        cloud_hash: entry.latest_manifest_hash.clone(),
+                        cloud_source_machine: entry.source_machine_name.clone(),
+                        cloud_timestamp_utc: entry.last_updated_utc,
+                        cloud_saved_vars_count: entry.saved_vars_count,
+                        cloud_bytes: entry.total_uncompressed_bytes,
+                    });
+                }
+            } else {
+                other_cloud_accounts.push(summary);
+            }
+        }
+    }
+
+    other_cloud_accounts.sort_by(|a, b| b.last_updated_utc.cmp(&a.last_updated_utc));
+
+    Ok(BackupPreview {
+        flavor: flavor.to_string(),
+        account_id: account_id.to_string(),
+        conflict,
+        guard_alert,
+        current_cloud_account,
+        other_cloud_accounts,
+        default_include_addons: config.backup_scope.addons_files,
+        local_addons_count,
+        local_addons_bytes,
+    })
+}
+
+/// Safely garbage-collects any blobs in the cloud that are not referenced by any remaining
+/// account's latest manifest in `index`. If any remaining account's manifest cannot be
+/// fetched, aborts blob deletion cleanly so live data is never harmed.
+async fn prune_orphaned_cloud_blobs(
+    provider: &dyn CloudProvider,
+    index: &CloudIndex,
+    known_manifests: &BTreeMap<String, &SnapshotManifest>,
+) -> Result<usize> {
+    let mut referenced = BTreeSet::new();
+
+    for (acc_key, entry) in &index.accounts {
+        let fetched_manifest;
+        let manifest: &SnapshotManifest = if let Some(m) = known_manifests.get(acc_key) {
+            m
+        } else {
+            match fetch_cloud_manifest(provider, &entry.latest_manifest_path).await {
+                Ok(m) => {
+                    fetched_manifest = m;
+                    &fetched_manifest
+                }
+                Err(_) => {
+                    // Safety first: if we cannot inspect a remaining account's manifest,
+                    // skip blob GC rather than risking deleting a blob it needs.
+                    return Ok(0);
+                }
+            }
+        };
+
+        if !manifest.chunks.is_empty() {
+            for chunk in &manifest.chunks {
+                referenced.insert(chunk.sha256.clone());
+            }
+        } else {
+            for file in manifest.files.values() {
+                referenced.insert(file.sha256.clone());
+            }
+        }
+    }
+
+    let all_blobs = provider.list_blobs().await?;
+    let orphans: Vec<String> = all_blobs
+        .into_iter()
+        .filter(|sha| !referenced.contains(sha))
+        .collect();
+
+    if orphans.is_empty() {
+        return Ok(0);
+    }
+
+    provider.delete_blobs(&orphans).await
+}
+
+pub async fn delete_cloud_account(
+    provider: &dyn CloudProvider,
+    flavor: &str,
+    account_id: &str,
+) -> Result<CloudDeleteResult> {
+    let key = AppConfig::account_key(flavor, account_id);
+    let mut index = provider
+        .get_index()
+        .await?
+        .unwrap_or_else(CloudIndex::new);
+
+    index.accounts.remove(&key);
+    index.updated_utc = Utc::now();
+    provider.put_index(&index).await?;
+
+    let _ = provider
+        .delete_account_snapshots_dir(flavor, account_id)
+        .await;
+
+    let known = BTreeMap::new();
+    let pruned_blobs = prune_orphaned_cloud_blobs(provider, &index, &known)
+        .await
+        .unwrap_or(0);
+
+    Ok(CloudDeleteResult {
+        deleted_account_key: key,
+        pruned_blobs,
+    })
 }
 
 pub async fn compare_account_with_cloud(
@@ -88,7 +363,7 @@ pub async fn backup_account(
     crypto: &CryptoConfig,
     force_overwrite: bool,
 ) -> Result<BackupResult> {
-    backup_account_with_progress(
+    backup_account_with_options(
         provider,
         wow_root,
         flavor,
@@ -96,7 +371,12 @@ pub async fn backup_account(
         None,
         config,
         crypto,
-        force_overwrite,
+        BackupOptions {
+            mode: BackupMode::ConfigDefault,
+            force_overwrite,
+            clean_replace: true,
+            prune_other_accounts: Vec::new(),
+        },
         None,
     )
     .await
@@ -114,8 +394,58 @@ pub async fn backup_account_with_progress(
     force_overwrite: bool,
     progress: Option<ProgressCallback>,
 ) -> Result<BackupResult> {
+    backup_account_with_options(
+        provider,
+        wow_root,
+        flavor,
+        account_id,
+        checkpoint_dir,
+        config,
+        crypto,
+        BackupOptions {
+            mode: BackupMode::ConfigDefault,
+            force_overwrite,
+            clean_replace: true,
+            prune_other_accounts: Vec::new(),
+        },
+        progress,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn backup_account_with_options(
+    provider: &dyn CloudProvider,
+    wow_root: &Path,
+    flavor: &str,
+    account_id: &str,
+    checkpoint_dir: Option<&Path>,
+    config: &mut AppConfig,
+    crypto: &CryptoConfig,
+    options: BackupOptions,
+    progress: Option<ProgressCallback>,
+) -> Result<BackupResult> {
     let key = AppConfig::account_key(flavor, account_id);
     let encrypted = config.e2ee_enabled && crypto.is_enabled();
+
+    let mut effective_cfg = config.clone();
+    match options.mode {
+        BackupMode::SettingsOnly => {
+            effective_cfg.backup_scope.addons_files = false;
+        }
+        BackupMode::SettingsAndAddons => {
+            effective_cfg.backup_scope.addons_files = true;
+            effective_cfg.addons_sync_mode = AddOnsSyncMode::FullMirror;
+        }
+        BackupMode::ConfigDefault => {}
+    }
+
+    let scan_msg = match options.mode {
+        BackupMode::SettingsOnly => "Scanning WTF settings & SavedVariables...",
+        BackupMode::SettingsAndAddons | BackupMode::ConfigDefault => {
+            "Scanning WTF settings & Interface/AddOns..."
+        }
+    };
 
     emit_progress(
         &progress,
@@ -130,18 +460,29 @@ pub async fn backup_account_with_progress(
             total_items: 0,
             speed_bytes_per_sec: 0,
             eta_seconds: None,
-            message: "Scanning WTF & AddOns files...".into(),
+            message: scan_msg.into(),
         },
     );
 
-    let mut built = build_local_snapshot(wow_root, flavor, account_id, config, encrypted)?;
+    let mut built = build_local_snapshot(wow_root, flavor, account_id, &effective_cfg, encrypted)?;
     let mut index = provider
         .get_index()
         .await?
         .unwrap_or_else(CloudIndex::new);
 
+    let accounts_to_prune: Vec<String> = options
+        .prune_other_accounts
+        .iter()
+        .filter(|k| *k != &key && index.accounts.contains_key(*k))
+        .cloned()
+        .collect();
+
     if let Some(cloud_entry) = index.accounts.get(&key) {
-        if !force_overwrite && cloud_entry.latest_manifest_hash == built.manifest.manifest_hash {
+        let up_to_date = !options.force_overwrite
+            && accounts_to_prune.is_empty()
+            && cloud_entry.latest_manifest_hash == built.manifest.manifest_hash
+            && (!options.clean_replace || cloud_entry.history.len() <= 1);
+        if up_to_date {
             config.set_base_manifest_hash(flavor, account_id, built.manifest.manifest_hash.clone());
             config.account_sync_states.insert(
                 key.clone(),
@@ -177,11 +518,18 @@ pub async fn backup_account_with_progress(
                 deduplicated_blobs: 1,
                 total_files: built.manifest.files.len(),
                 total_uncompressed_bytes: built.manifest.total_uncompressed_bytes,
+                pruned_blobs: 0,
+                pruned_manifests: 0,
+                pruned_accounts: 0,
             });
         }
-        if !force_overwrite {
-            if let Some(alert) = evaluate_empty_account_guard(&built.manifest, cloud_entry) {
-                return Err(VaultError::EmptyAccountGuard(alert.reasons.join(" ")));
+        if !options.force_overwrite {
+            let intentional_addons_drop =
+                options.mode == BackupMode::SettingsOnly && !cloud_entry.addon_names.is_empty();
+            if built.manifest.saved_vars_count == 0 {
+                if let Some(alert) = evaluate_empty_account_guard(&built.manifest, cloud_entry) {
+                    return Err(VaultError::EmptyAccountGuard(alert.reasons.join(" ")));
+                }
             }
             let diff = compute_sync_diff(
                 &built.manifest,
@@ -194,6 +542,11 @@ pub async fn backup_account_with_progress(
                     "Cloud snapshot ({}) from {} is newer or diverged; confirm overwrite or restore first.",
                     cloud_entry.latest_manifest_hash, cloud_entry.source_machine_name
                 )));
+            }
+            if !intentional_addons_drop {
+                if let Some(alert) = evaluate_empty_account_guard(&built.manifest, cloud_entry) {
+                    return Err(VaultError::EmptyAccountGuard(alert.reasons.join(" ")));
+                }
             }
         }
     }
@@ -254,34 +607,34 @@ pub async fn backup_account_with_progress(
                     let _ = save_checkpoint(p, &cp);
                 }
             }
-            let pct = 20.0 + (completed_bytes as f32 / total_upload_bytes.max(1) as f32) * 72.0;
+            let pct = 20.0 + (completed_bytes as f32 / total_upload_bytes.max(1) as f32) * 68.0;
             emit_progress(
                 &progress,
                 SyncProgress {
                     account_key: key.clone(),
                     operation: "backup".into(),
                     phase: "uploading".into(),
-                    percent: pct.min(92.0),
+                    percent: pct.min(88.0),
                     completed_bytes,
                     total_bytes: total_upload_bytes,
                     completed_items: idx + 1,
                     total_items: total_chunks,
                     speed_bytes_per_sec: 0,
                     eta_seconds: None,
-                    message: format!("Resuming: chunk {}/{} already on cloud.", idx + 1, total_chunks),
+                    message: format!("Chunk {}/{} already on cloud.", idx + 1, total_chunks),
                 },
             );
             continue;
         }
 
-        let pct_before = 20.0 + (completed_bytes as f32 / total_upload_bytes.max(1) as f32) * 72.0;
+        let pct_before = 20.0 + (completed_bytes as f32 / total_upload_bytes.max(1) as f32) * 68.0;
         emit_progress(
             &progress,
             SyncProgress {
                 account_key: key.clone(),
                 operation: "backup".into(),
                 phase: "uploading".into(),
-                percent: pct_before.min(91.0),
+                percent: pct_before.min(87.0),
                 completed_bytes,
                 total_bytes: total_upload_bytes,
                 completed_items: idx,
@@ -305,7 +658,7 @@ pub async fn backup_account_with_progress(
         let speed = (freshly_uploaded_bytes as f64 / elapsed) as u64;
         let remaining = total_upload_bytes.saturating_sub(completed_bytes);
         let eta = if speed > 0 { Some(remaining / speed) } else { None };
-        let pct = 20.0 + (completed_bytes as f32 / total_upload_bytes.max(1) as f32) * 72.0;
+        let pct = 20.0 + (completed_bytes as f32 / total_upload_bytes.max(1) as f32) * 68.0;
 
         emit_progress(
             &progress,
@@ -313,7 +666,7 @@ pub async fn backup_account_with_progress(
                 account_key: key.clone(),
                 operation: "backup".into(),
                 phase: "uploading".into(),
-                percent: pct.min(92.0),
+                percent: pct.min(88.0),
                 completed_bytes,
                 total_bytes: total_upload_bytes,
                 completed_items: idx + 1,
@@ -333,30 +686,45 @@ pub async fn backup_account_with_progress(
     let manifest_zst = compress_zstd(&manifest_json, 3)?;
     provider.put_manifest(&manifest_path, &manifest_zst).await?;
 
-    let mut history = index
-        .accounts
-        .get(&key)
-        .map(|e| e.history.clone())
-        .unwrap_or_default();
-    history.insert(
-        0,
-        SnapshotHistoryEntry {
-            manifest_path: manifest_path.clone(),
-            manifest_hash: built.manifest.manifest_hash.clone(),
-            created_utc: built.manifest.created_utc,
-            machine_name: config.machine_name.clone(),
-            saved_vars_count: built.manifest.saved_vars_count,
-            total_uncompressed_bytes: built.manifest.total_uncompressed_bytes,
-        },
-    );
-    history.truncate(20);
+    let new_history_entry = SnapshotHistoryEntry {
+        manifest_path: manifest_path.clone(),
+        manifest_hash: built.manifest.manifest_hash.clone(),
+        created_utc: built.manifest.created_utc,
+        machine_name: config.machine_name.clone(),
+        saved_vars_count: built.manifest.saved_vars_count,
+        total_uncompressed_bytes: built.manifest.total_uncompressed_bytes,
+    };
 
-    let addon_names: Vec<String> = built
-        .manifest
-        .addons_manifest
-        .iter()
-        .map(|a| a.folder_name.clone())
-        .collect();
+    let history = if options.clean_replace {
+        vec![new_history_entry]
+    } else {
+        let mut h = index
+            .accounts
+            .get(&key)
+            .map(|e| e.history.clone())
+            .unwrap_or_default();
+        h.insert(0, new_history_entry);
+        h.truncate(20);
+        h
+    };
+
+    let addon_names: Vec<String> = if effective_cfg.backup_scope.addons_files {
+        built
+            .manifest
+            .addons_manifest
+            .iter()
+            .map(|a| a.folder_name.clone())
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let mut pruned_account_targets: Vec<(String, String)> = Vec::new();
+    for prune_key in &accounts_to_prune {
+        if let Some(removed) = index.accounts.remove(prune_key) {
+            pruned_account_targets.push((removed.flavor, removed.account_id));
+        }
+    }
 
     index.updated_utc = Utc::now();
     index.accounts.insert(
@@ -378,6 +746,65 @@ pub async fn backup_account_with_progress(
         },
     );
     provider.put_index(&index).await?;
+
+    // Post-commit cleanup: remove superseded manifests, pruned accounts' folders, and orphaned blobs.
+    // Runs strictly AFTER the new snapshot and index.json are safely committed.
+    let mut pruned_manifests = 0usize;
+    let mut pruned_blobs = 0usize;
+    let pruned_accounts = pruned_account_targets.len();
+
+    if options.clean_replace || !pruned_account_targets.is_empty() {
+        emit_progress(
+            &progress,
+            SyncProgress {
+                account_key: key.clone(),
+                operation: "backup".into(),
+                phase: "cleaning".into(),
+                percent: 93.0,
+                completed_bytes: total_upload_bytes,
+                total_bytes: total_upload_bytes,
+                completed_items: total_chunks,
+                total_items: total_chunks,
+                speed_bytes_per_sec: 0,
+                eta_seconds: None,
+                message: "Cleaning old cloud snapshots & superseded AddOn bundles...".into(),
+            },
+        );
+
+        if options.clean_replace {
+            if let Ok(existing_manifests) = provider.list_snapshots(flavor, account_id).await {
+                for old_path in existing_manifests {
+                    if old_path != manifest_path && provider.delete_manifest(&old_path).await.is_ok()
+                    {
+                        pruned_manifests += 1;
+                    }
+                }
+            }
+        }
+
+        for (pf, pacc) in &pruned_account_targets {
+            let _ = provider.delete_account_snapshots_dir(pf, pacc).await;
+        }
+
+        let mut known = BTreeMap::new();
+        known.insert(key.clone(), &built.manifest);
+        pruned_blobs = prune_orphaned_cloud_blobs(provider, &index, &known)
+            .await
+            .unwrap_or(0);
+    }
+
+    // Remember user's preferred backup scope when explicitly chosen
+    match options.mode {
+        BackupMode::SettingsOnly => {
+            config.backup_scope.addons_files = false;
+        }
+        BackupMode::SettingsAndAddons => {
+            config.backup_scope.addons_files = true;
+            config.addons_sync_mode = AddOnsSyncMode::FullMirror;
+        }
+        BackupMode::ConfigDefault => {}
+    }
+
     config.set_base_manifest_hash(flavor, account_id, built.manifest.manifest_hash.clone());
     config.account_sync_states.insert(
         key.clone(),
@@ -395,6 +822,19 @@ pub async fn backup_account_with_progress(
         remove_checkpoint(p);
     }
 
+    let cleanup_note = if pruned_blobs > 0 || pruned_accounts > 0 {
+        let mut parts = Vec::new();
+        if pruned_blobs > 0 {
+            parts.push(format!("{pruned_blobs} old bundle(s) deleted"));
+        }
+        if pruned_accounts > 0 {
+            parts.push(format!("{pruned_accounts} old account(s) removed"));
+        }
+        format!(" - {}", parts.join(", "))
+    } else {
+        String::new()
+    };
+
     emit_progress(
         &progress,
         SyncProgress {
@@ -409,7 +849,7 @@ pub async fn backup_account_with_progress(
             speed_bytes_per_sec: 0,
             eta_seconds: Some(0),
             message: format!(
-                "Backup complete ({} files packed into {} chunk(s)).",
+                "Backup complete ({} files packed into {} chunk(s){cleanup_note}).",
                 built.manifest.files.len(),
                 total_chunks
             ),
@@ -423,6 +863,9 @@ pub async fn backup_account_with_progress(
         deduplicated_blobs,
         total_files: built.manifest.files.len(),
         total_uncompressed_bytes: built.manifest.total_uncompressed_bytes,
+        pruned_blobs,
+        pruned_manifests,
+        pruned_accounts,
     })
 }
 
