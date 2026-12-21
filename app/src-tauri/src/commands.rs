@@ -86,6 +86,7 @@ pub fn ensure_companion_addon_for_root(wow_root: &std::path::Path) -> Vec<PathBu
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AppBootstrapState {
+    pub app_version: String,
     pub config: AppConfig,
     pub detected_wow_roots: Vec<PathBuf>,
     pub detected_installations: Vec<DetectedWowInstallation>,
@@ -188,6 +189,7 @@ pub async fn get_app_state(state: State<'_, Arc<AppState>>) -> Result<AppBootstr
     };
 
     Ok(AppBootstrapState {
+        app_version: env!("CARGO_PKG_VERSION").to_string(),
         e2ee_unlocked: pass.is_some(),
         config: cfg,
         detected_wow_roots,

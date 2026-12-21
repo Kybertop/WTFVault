@@ -383,6 +383,7 @@
 {:else}
   <div class="h-screen w-screen flex flex-col bg-[#0B0C0F] text-[#EDEFF5] overflow-hidden">
     <Titlebar
+      appVersion={bootstrap.app_version}
       runningWow={bootstrap.running_wow_process}
       cloudConnected={bootstrap.cloud_auth.connected}
       syncStatusLabel={headerStatus.label}

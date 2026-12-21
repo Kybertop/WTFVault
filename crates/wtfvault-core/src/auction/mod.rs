@@ -41,7 +41,7 @@ impl AuctionEngine {
     pub fn new(data_dir: PathBuf) -> Self {
         let client = Client::builder()
             .gzip(true)
-            .user_agent("WTFVault/0.3.5")
+            .user_agent(concat!("WTFVault/", env!("CARGO_PKG_VERSION")))
             .build()
             .unwrap_or_else(|_| Client::new());
 

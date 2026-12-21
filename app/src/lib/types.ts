@@ -118,6 +118,7 @@ export interface StorageQuota {
 }
 
 export interface AppBootstrapState {
+  app_version: string;
   config: AppConfig;
   detected_wow_roots: string[];
   detected_installations: DetectedWowInstallation[];

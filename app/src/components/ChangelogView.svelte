@@ -3,9 +3,23 @@
   import type { ChangelogRelease } from "../lib/types";
   import { getChangelog, openExternalUrl } from "../lib/api";
 
-  const CURRENT_VERSION = "0.3.5";
+  const CURRENT_VERSION = "0.3.6";
 
   const OFFLINE_FALLBACK: ChangelogRelease[] = [
+    {
+      tag_name: "v0.3.6",
+      version: "0.3.6",
+      name: "WTFVault v0.3.6",
+      published_at: "2026-12-21T00:00:00Z",
+      html_url: "https://github.com/Kybertop/WTFVault/releases/tag/v0.3.6",
+      body: [
+        "### Auction House Fixes & Improvements",
+        "- Fixed Blizzard API HTTP 429 Too Many Requests during initial sync: replaced 92-request realm discovery with 1-request Connected Realm Search API, added automatic Retry-After / exponential backoff on 429/5xx, fetched commodities first, paced realm scans gently, and added partial-failure resilience.",
+        "- Cleaned Retail catalog (cache v2): filtered out internal/dev/monster items (e.g. 12.0 Monster - ...) and strictly Bind-on-Pickup / Quest items via ItemSparse Bonding while preserving BoE, BoU, Mounts, Housing, Battle Pets, and Commodities.",
+        "- Auto-defaulted 'Only show items with active listings' when a region snapshot is synced, removed duplicate sync error banners (single clean banner with Retry + Dismiss), and replaced raw '?' icon placeholders with a clean monochrome SVG fallback.",
+        "- Fixed Titlebar version badge to read dynamically from the build version (v0.3.6) so it never drifts out of sync.",
+      ].join("\n"),
+    },
     {
       tag_name: "v0.3.5",
       version: "0.3.5",

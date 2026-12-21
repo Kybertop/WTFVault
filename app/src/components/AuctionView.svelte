@@ -35,6 +35,8 @@
   let selectedSubclassId = $state<number | null>(null);
   let favoritesOnly = $state(false);
   let onlyInStock = $state(false);
+  let userTouchedInStock = $state(false);
+  let failedIcons = $state<Record<string, boolean>>({});
   let minQuality = $state<number | null>(null);
   let minPriceGold = $state<string>("");
   let maxPriceGold = $state<string>("");
@@ -149,10 +151,18 @@
     return "https://wow.zamimg.com/images/wow/icons/medium/" + icon + ".jpg";
   }
 
+  function syncDefaultInStockForStatus(st: AuctionStatus | null) {
+    if (userTouchedInStock || !st) return;
+    const snap = region === "eu" ? st.eu_snapshot_unix : st.us_snapshot_unix;
+    const realms = region === "eu" ? st.eu_realm_count : st.us_realm_count;
+    onlyInStock = Boolean(snap || realms > 0);
+  }
+
   async function refreshStatus() {
     try {
       status = await getAuctionStatus(region);
       syncing = status.syncing;
+      syncDefaultInStockForStatus(status);
     } catch (e) {
       errorMsg = String(e);
     } finally {
@@ -240,6 +250,7 @@
     newSnapshotHint = false;
     try {
       status = await syncAuctionRegion(region, force);
+      syncDefaultInStockForStatus(status);
       if (!isWowTokenView) {
         await runSearch(false);
       }
@@ -326,13 +337,17 @@
   onMount(async () => {
     try {
       unlistenProgress = await listen<AuctionSyncProgress>("auction-sync-progress", (ev) => {
+        if (ev.payload.phase === "error") {
+          syncProgress = null;
+          return;
+        }
         syncProgress = ev.payload;
-        if (ev.payload.phase === "done" || ev.payload.phase === "error") {
+        if (ev.payload.phase === "done") {
           setTimeout(() => {
-            if (syncProgress && (syncProgress.phase === "done" || syncProgress.phase === "error")) {
+            if (syncProgress && syncProgress.phase === "done") {
               syncProgress = null;
             }
-          }, 4500);
+          }, 3500);
         }
       });
     } catch {
@@ -532,7 +547,10 @@
             <input
               type="checkbox"
               bind:checked={onlyInStock}
-              onchange={() => runSearch(true)}
+              onchange={() => {
+                userTouchedInStock = true;
+                runSearch(true);
+              }}
               class="rounded border-white/20 bg-[#0B0C0F]"
             />
             <span class="text-[#C5CBD8]">Only show items with active listings</span>
@@ -591,17 +609,15 @@
     </div>
   </div>
 
-  <!-- Live Sync Progress Bar -->
-  {#if syncProgress}
+  <!-- Live Sync Progress Bar (hidden when an error banner is shown so errors never duplicate) -->
+  {#if syncProgress && !errorMsg && (syncing || syncProgress.phase === "done")}
     <div class="shrink-0 px-4 py-1.5 bg-[#131722] border-b border-white/[0.06] flex items-center gap-3 text-[11px]">
       <span class="text-[#C5CBD8] truncate flex-1">{syncProgress.message}</span>
       <div class="w-40 h-1.5 rounded-full bg-white/[0.08] overflow-hidden shrink-0">
         <div
-          class="h-full rounded-full transition-all duration-150 {syncProgress.phase === 'error'
-            ? 'bg-[#E55353]'
-            : syncProgress.phase === 'done'
-              ? 'bg-[#34C77B]'
-              : 'bg-[#5B8DEF]'}"
+          class="h-full rounded-full transition-all duration-150 {syncProgress.phase === 'done'
+            ? 'bg-[#34C77B]'
+            : 'bg-[#5B8DEF]'}"
           style="width: {Math.min(100, Math.max(2, syncProgress.percent))}%"
         ></div>
       </div>
@@ -613,11 +629,20 @@
 
   <!-- Error Banner -->
   {#if errorMsg}
-    <div class="shrink-0 px-4 py-2 bg-[#2B1518] border-b border-[#E55353]/30 flex items-center justify-between text-[12px] text-[#F28B8B]">
+    <div class="shrink-0 px-4 py-2 bg-[#2B1518] border-b border-[#E55353]/30 flex items-center justify-between gap-3 text-[12px] text-[#F28B8B]">
       <span class="truncate">{errorMsg}</span>
-      <button onclick={() => (errorMsg = null)} class="text-[11px] font-mono-code hover:text-white ml-3">
-        Dismiss
-      </button>
+      <div class="flex items-center gap-2 shrink-0">
+        <button
+          onclick={() => handleSync(false)}
+          disabled={syncing}
+          class="px-2 py-0.5 rounded bg-[#E55353]/20 border border-[#E55353]/40 text-[11px] font-mono-code text-[#FFD1D1] hover:bg-[#E55353]/30 disabled:opacity-50"
+        >
+          Retry
+        </button>
+        <button onclick={() => (errorMsg = null)} class="text-[11px] font-mono-code hover:text-white">
+          Dismiss
+        </button>
+      </div>
     </div>
   {/if}
 
@@ -840,15 +865,20 @@
                 <!-- Icon + Name + Favorite Star -->
                 <div class="flex items-center gap-2 min-w-0">
                   <div class="w-6 h-6 rounded bg-[#161920] border border-white/[0.08] overflow-hidden shrink-0 flex items-center justify-center">
-                    {#if iconUrl(item.icon)}
+                    {#if iconUrl(item.icon) && !failedIcons[item.key]}
                       <img
                         src={iconUrl(item.icon)}
                         alt=""
                         loading="lazy"
+                        onerror={() => (failedIcons = { ...failedIcons, [item.key]: true })}
                         class="w-full h-full object-cover"
                       />
                     {:else}
-                      <span class="text-[9px] font-mono-code text-[#555C6D]">?</span>
+                      <svg class="w-3.5 h-3.5 text-[#555C6D]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+                        <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" />
+                        <polyline points="3.27 6.96 12 12.01 20.73 6.96" />
+                        <line x1="12" y1="22.08" x2="12" y2="12" />
+                      </svg>
                     {/if}
                   </div>
                   <span class="truncate font-medium" style="color: {qualityColor(item.quality)}">

@@ -3,6 +3,7 @@
   import { isTauriRuntime } from "../lib/api";
 
   let {
+    appVersion = "0.3.6",
     runningWow = null,
     syncStatusLabel = "Ready",
     syncStatusTone = "emerald",
@@ -11,6 +12,7 @@
     onRefresh,
     onOpenChangelog,
   }: {
+    appVersion?: string;
     runningWow: string | null;
     syncStatusLabel: string;
     syncStatusTone: "emerald" | "blue" | "amber" | "crimson" | "muted";
@@ -69,7 +71,7 @@
       onclick={() => onOpenChangelog?.()}
       title="View Changelog"
       class="px-1.5 py-0.5 rounded text-[11px] font-mono-code text-[#8E95A5] hover:text-[#EDEFF5] hover:bg-[#1D212B] transition-colors"
-    >v0.3.3</button>
+    >v{appVersion}</button>
   </div>
 
   <div data-tauri-drag-region class="flex items-center gap-2">

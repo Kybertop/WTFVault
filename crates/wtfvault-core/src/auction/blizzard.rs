@@ -5,18 +5,22 @@ use crate::auction::types::{
 };
 use crate::error::{Result, VaultError};
 use chrono::Utc;
-use reqwest::{header, Client, StatusCode};
+use reqwest::{header, Client, RequestBuilder, Response, StatusCode};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::Semaphore;
 
 const KEYRING_SERVICE: &str = "wtfvault-blizzard-api";
 const KEYRING_ACCOUNT: &str = "client_credentials";
 const OAUTH_TOKEN_URL: &str = "https://oauth.battle.net/token";
+const USER_AGENT: &str = concat!("WTFVault/", env!("CARGO_PKG_VERSION"));
+const MAX_BLIZZARD_RETRIES: usize = 5;
+const BACKOFF_MS: [u64; 5] = [1500, 3000, 6000, 12000, 20000];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BlizzardCredentials {
@@ -94,6 +98,55 @@ pub fn get_blizzard_api_status() -> BlizzardApiStatus {
     }
 }
 
+/// Computes the retry delay in milliseconds from an optional `Retry-After` header
+/// (integer seconds, clamped to 1..=30s) or exponential backoff `[1.5s, 3s, 6s, 12s, 20s]`.
+pub fn retry_delay_ms(retry_after_header: Option<&str>, attempt: usize) -> u64 {
+    if let Some(raw) = retry_after_header {
+        if let Ok(secs) = raw.trim().parse::<u64>() {
+            return secs.clamp(1, 30) * 1000;
+        }
+    }
+    BACKOFF_MS[attempt.min(BACKOFF_MS.len() - 1)]
+}
+
+fn is_retryable_status(status: StatusCode) -> bool {
+    matches!(
+        status,
+        StatusCode::TOO_MANY_REQUESTS
+            | StatusCode::BAD_GATEWAY
+            | StatusCode::SERVICE_UNAVAILABLE
+            | StatusCode::GATEWAY_TIMEOUT
+    )
+}
+
+/// Sends a Blizzard HTTP request with automatic retry + backoff on HTTP 429 / 502 / 503 / 504.
+pub async fn send_with_retry<B, R>(
+    mut build_req: B,
+    on_retry: R,
+) -> std::result::Result<Response, reqwest::Error>
+where
+    B: FnMut() -> RequestBuilder,
+    R: Fn(u64, usize, StatusCode),
+{
+    let mut attempt = 0usize;
+    loop {
+        let resp = build_req().send().await?;
+        let status = resp.status();
+        if is_retryable_status(status) && attempt < MAX_BLIZZARD_RETRIES {
+            let retry_after = resp
+                .headers()
+                .get(header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok());
+            let delay_ms = retry_delay_ms(retry_after, attempt);
+            on_retry(delay_ms, attempt + 1, status);
+            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+            attempt += 1;
+            continue;
+        }
+        return Ok(resp);
+    }
+}
+
 #[derive(Deserialize)]
 struct OAuthTokenResponse {
     access_token: String,
@@ -106,15 +159,21 @@ pub async fn request_oauth_token(
     client_id: &str,
     client_secret: &str,
 ) -> Result<CachedOAuthToken> {
-    let resp = client
-        .post(OAUTH_TOKEN_URL)
-        .basic_auth(client_id.trim(), Some(client_secret.trim()))
-        .form(&[("grant_type", "client_credentials")])
-        .header("User-Agent", "WTFVault/0.3.5")
-        .timeout(std::time::Duration::from_secs(15))
-        .send()
-        .await
-        .map_err(|e| VaultError::Auction(format!("Battle.net OAuth request failed: {e}")))?;
+    let cid = client_id.trim().to_string();
+    let csec = client_secret.trim().to_string();
+    let resp = send_with_retry(
+        || {
+            client
+                .post(OAUTH_TOKEN_URL)
+                .basic_auth(&cid, Some(&csec))
+                .form(&[("grant_type", "client_credentials")])
+                .header("User-Agent", USER_AGENT)
+                .timeout(Duration::from_secs(15))
+        },
+        |_, _, _| {},
+    )
+    .await
+    .map_err(|e| VaultError::Auction(format!("Battle.net OAuth request failed: {e}")))?;
 
     if !resp.status().is_success() {
         let code = resp.status();
@@ -140,6 +199,23 @@ pub struct ConnectedRealmDirectory {
     pub region: AuctionRegion,
     pub updated_unix: i64,
     pub realms: HashMap<u32, Vec<String>>,
+}
+
+#[derive(Deserialize)]
+struct ConnectedRealmSearchResponse {
+    #[serde(rename = "pageCount", default = "default_page_one")]
+    page_count: u32,
+    #[serde(default)]
+    results: Vec<ConnectedRealmSearchResult>,
+}
+
+fn default_page_one() -> u32 {
+    1
+}
+
+#[derive(Deserialize)]
+struct ConnectedRealmSearchResult {
+    data: ConnectedRealmDetailResponse,
 }
 
 #[derive(Deserialize)]
@@ -186,6 +262,28 @@ fn extract_localized_name(v: &serde_json::Value) -> Option<String> {
     None
 }
 
+/// Parses one page of Blizzard's `/data/wow/search/connected-realm` response.
+pub fn parse_connected_realm_search_page(json: &str) -> Result<(u32, HashMap<u32, Vec<String>>)> {
+    let parsed: ConnectedRealmSearchResponse = serde_json::from_str(json)
+        .map_err(|e| VaultError::Auction(format!("Invalid connected-realm search JSON: {e}")))?;
+    let mut realms = HashMap::with_capacity(parsed.results.len());
+    for entry in parsed.results {
+        let mut names: Vec<String> = entry
+            .data
+            .realms
+            .iter()
+            .filter_map(|rm| extract_localized_name(&rm.name))
+            .collect();
+        names.sort();
+        names.dedup();
+        if names.is_empty() {
+            names.push(format!("Realm #{}", entry.data.id));
+        }
+        realms.insert(entry.data.id, names);
+    }
+    Ok((parsed.page_count.max(1), realms))
+}
+
 pub fn format_connected_realm_label(names: &[String], id: u32) -> String {
     if names.is_empty() {
         return format!("Realm #{id}");
@@ -221,29 +319,122 @@ fn save_cached_realm_directory(data_dir: &Path, dir: &ConnectedRealmDirectory) {
     }
 }
 
-pub async fn ensure_connected_realms(
+async fn discover_connected_realms_via_search<F>(
+    client: &Client,
+    region: AuctionRegion,
+    token: &str,
+    on_progress: &Arc<F>,
+) -> Result<HashMap<u32, Vec<String>>>
+where
+    F: Fn(AuctionSyncProgress) + Send + Sync + 'static,
+{
+    let mut realms: HashMap<u32, Vec<String>> = HashMap::new();
+    let mut page = 1u32;
+    loop {
+        let url = format!(
+            "{}/data/wow/search/connected-realm?namespace={}&status.type=UP&_pageSize=100&_page={page}",
+            region.blizzard_host(),
+            region.namespace()
+        );
+        let prog_cb = on_progress.clone();
+        let resp = send_with_retry(
+            || {
+                client
+                    .get(&url)
+                    .bearer_auth(token)
+                    .header("User-Agent", USER_AGENT)
+                    .timeout(Duration::from_secs(20))
+            },
+            move |delay_ms, attempt, status| {
+                let secs = (delay_ms + 999) / 1000;
+                prog_cb(AuctionSyncProgress {
+                    region,
+                    phase: "realms".into(),
+                    done: 0,
+                    total: 1,
+                    percent: 12.0,
+                    message: format!(
+                        "Rate-limited by Blizzard ({}), retrying realm directory in {}s (attempt {}/{})...",
+                        status.as_u16(),
+                        secs,
+                        attempt,
+                        MAX_BLIZZARD_RETRIES
+                    ),
+                });
+            },
+        )
+        .await
+        .map_err(|e| VaultError::Auction(format!("Failed to search connected realms: {e}")))?;
+
+        if !resp.status().is_success() {
+            return Err(VaultError::Auction(format!(
+                "Blizzard connected-realm search returned HTTP {}",
+                resp.status()
+            )));
+        }
+
+        let body = resp
+            .text()
+            .await
+            .map_err(|e| VaultError::Auction(format!("Failed to read connected-realm search body: {e}")))?;
+        let (page_count, page_realms) = parse_connected_realm_search_page(&body)?;
+        realms.extend(page_realms);
+        if page >= page_count || page >= 10 {
+            break;
+        }
+        page += 1;
+        tokio::time::sleep(Duration::from_millis(120)).await;
+    }
+    Ok(realms)
+}
+
+pub async fn ensure_connected_realms<F>(
     client: &Client,
     data_dir: &Path,
     region: AuctionRegion,
     token: &str,
-) -> Result<ConnectedRealmDirectory> {
+    on_progress: &Arc<F>,
+) -> Result<ConnectedRealmDirectory>
+where
+    F: Fn(AuctionSyncProgress) + Send + Sync + 'static,
+{
     if let Some(cached) = load_cached_realm_directory(data_dir, region) {
         return Ok(cached);
     }
 
+    // Primary fast path: 1-2 requests via Search API instead of ~92 individual realm calls
+    if let Ok(search_realms) =
+        discover_connected_realms_via_search(client, region, token, on_progress).await
+    {
+        if !search_realms.is_empty() {
+            let dir = ConnectedRealmDirectory {
+                region,
+                updated_unix: Utc::now().timestamp(),
+                realms: search_realms,
+            };
+            save_cached_realm_directory(data_dir, &dir);
+            return Ok(dir);
+        }
+    }
+
+    // Polite fallback if Search API returns empty: index + throttled per-realm lookup
     let index_url = format!(
         "{}/data/wow/connected-realm/index?namespace={}&locale=en_US",
         region.blizzard_host(),
         region.namespace()
     );
-    let resp = client
-        .get(&index_url)
-        .bearer_auth(token)
-        .header("User-Agent", "WTFVault/0.3.5")
-        .timeout(std::time::Duration::from_secs(20))
-        .send()
-        .await
-        .map_err(|e| VaultError::Auction(format!("Failed to list connected realms: {e}")))?;
+    let resp = send_with_retry(
+        || {
+            client
+                .get(&index_url)
+                .bearer_auth(token)
+                .header("User-Agent", USER_AGENT)
+                .timeout(Duration::from_secs(20))
+        },
+        |_, _, _| {},
+    )
+    .await
+    .map_err(|e| VaultError::Auction(format!("Failed to list connected realms: {e}")))?;
 
     if !resp.status().is_success() {
         return Err(VaultError::Auction(format!(
@@ -263,9 +454,9 @@ pub async fn ensure_connected_realms(
         .filter_map(|h| extract_connected_realm_id(&h.href))
         .collect();
 
-    let sem = Arc::new(Semaphore::new(10));
+    let sem = Arc::new(Semaphore::new(3));
     let mut handles = Vec::with_capacity(ids.len());
-    for id in ids {
+    for (idx, id) in ids.into_iter().enumerate() {
         let sem_c = sem.clone();
         let client_c = client.clone();
         let token_c = token.to_string();
@@ -276,14 +467,21 @@ pub async fn ensure_connected_realms(
         );
         handles.push(tokio::spawn(async move {
             let _permit = sem_c.acquire().await.ok()?;
-            let r = client_c
-                .get(&url)
-                .bearer_auth(&token_c)
-                .header("User-Agent", "WTFVault/0.3.5")
-                .timeout(std::time::Duration::from_secs(15))
-                .send()
-                .await
-                .ok()?;
+            if idx > 0 {
+                tokio::time::sleep(Duration::from_millis(150)).await;
+            }
+            let r = send_with_retry(
+                || {
+                    client_c
+                        .get(&url)
+                        .bearer_auth(&token_c)
+                        .header("User-Agent", USER_AGENT)
+                        .timeout(Duration::from_secs(15))
+                },
+                |_, _, _| {},
+            )
+            .await
+            .ok()?;
             if !r.status().is_success() {
                 return Some((id, vec![format!("Realm #{id}")]));
             }
@@ -561,7 +759,7 @@ pub fn save_cached_market(data_dir: &Path, index: &RegionMarketIndex) -> Result<
     Ok(())
 }
 
-/// Performs a full concurrent Blizzard AH sync for a region (commodities + all connected realms).
+/// Performs a full polite Blizzard AH sync for a region (commodities first, then all connected realms).
 pub async fn sync_region_from_blizzard<F>(
     client: &Client,
     data_dir: &Path,
@@ -574,29 +772,13 @@ pub async fn sync_region_from_blizzard<F>(
 where
     F: Fn(AuctionSyncProgress) + Send + Sync + 'static,
 {
-    on_progress(AuctionSyncProgress {
-        region,
-        phase: "realms".into(),
-        done: 0,
-        total: 1,
-        percent: 5.0,
-        message: format!(
-            "Loading {} connected realms directory...",
-            region.as_str().to_uppercase()
-        ),
-    });
-
-    let realm_dir = ensure_connected_realms(client, data_dir, region, token).await?;
-    let realm_ids: Vec<u32> = realm_dir.realms.keys().copied().collect();
-    let total_steps = (realm_ids.len() as u32).saturating_add(1);
-
-    // 1. Fetch region-wide commodities
+    // 1. Fetch region-wide commodities FIRST (single request, before any realm scanning)
     on_progress(AuctionSyncProgress {
         region,
         phase: "commodities".into(),
         done: 0,
-        total: total_steps,
-        percent: 10.0,
+        total: 1,
+        percent: 6.0,
         message: format!(
             "Downloading {} region-wide commodities...",
             region.as_str().to_uppercase()
@@ -608,24 +790,48 @@ where
         region.blizzard_host(),
         region.namespace()
     );
-    let mut comm_req = client
-        .get(&comm_url)
-        .bearer_auth(token)
-        .header("User-Agent", "WTFVault/0.3.5")
-        .timeout(std::time::Duration::from_secs(60));
-    if !force {
-        if let Some(lm) = previous.and_then(|p| p.commodities_last_modified.as_deref()) {
-            comm_req = comm_req.header(header::IF_MODIFIED_SINCE, lm);
-        }
-    }
+    let prev_comm_lm = if force {
+        None
+    } else {
+        previous.and_then(|p| p.commodities_last_modified.clone())
+    };
 
     let mut commodities_last_modified = previous.and_then(|p| p.commodities_last_modified.clone());
     let mut merged_items: HashMap<String, ItemMarketEntry> = HashMap::new();
 
-    let comm_resp = comm_req
-        .send()
-        .await
-        .map_err(|e| VaultError::Auction(format!("Failed to fetch commodities: {e}")))?;
+    let comm_prog_cb = on_progress.clone();
+    let comm_resp = send_with_retry(
+        || {
+            let mut req = client
+                .get(&comm_url)
+                .bearer_auth(token)
+                .header("User-Agent", USER_AGENT)
+                .timeout(Duration::from_secs(60));
+            if let Some(lm) = prev_comm_lm.as_deref() {
+                req = req.header(header::IF_MODIFIED_SINCE, lm);
+            }
+            req
+        },
+        move |delay_ms, attempt, status| {
+            let secs = (delay_ms + 999) / 1000;
+            comm_prog_cb(AuctionSyncProgress {
+                region,
+                phase: "commodities".into(),
+                done: 0,
+                total: 1,
+                percent: 8.0,
+                message: format!(
+                    "Rate-limited by Blizzard ({}), retrying commodities in {}s (attempt {}/{})...",
+                    status.as_u16(),
+                    secs,
+                    attempt,
+                    MAX_BLIZZARD_RETRIES
+                ),
+            });
+        },
+    )
+    .await
+    .map_err(|e| VaultError::Auction(format!("Failed to fetch commodities: {e}")))?;
 
     if comm_resp.status() == StatusCode::NOT_MODIFIED {
         if let Some(prev) = previous {
@@ -655,9 +861,28 @@ where
         )));
     }
 
-    // 2. Fetch all connected realms concurrently (10-way semaphore)
-    let sem = Arc::new(Semaphore::new(10));
+    // 2. Load connected realms directory (cached or 1-2 requests via Search API)
+    on_progress(AuctionSyncProgress {
+        region,
+        phase: "realms".into(),
+        done: 0,
+        total: 1,
+        percent: 12.0,
+        message: format!(
+            "Loading {} connected realms directory...",
+            region.as_str().to_uppercase()
+        ),
+    });
+
+    let realm_dir = ensure_connected_realms(client, data_dir, region, token, &on_progress).await?;
+    let mut realm_ids: Vec<u32> = realm_dir.realms.keys().copied().collect();
+    realm_ids.sort_unstable();
+    let total_steps = (realm_ids.len() as u32).saturating_add(1);
+
+    // 3. Fetch all connected realms with polite concurrency (4-way semaphore + 120ms pacing + retry)
+    let sem = Arc::new(Semaphore::new(4));
     let completed = Arc::new(AtomicU32::new(1));
+    let skipped = Arc::new(AtomicU32::new(0));
     let now_unix = Utc::now().timestamp();
 
     // Pre-index previous per-realm entries for 304 Not Modified reuse
@@ -688,7 +913,7 @@ where
     let prev_realm_lm = Arc::new(prev_realm_lm);
 
     let mut handles = Vec::with_capacity(realm_ids.len());
-    for rid in realm_ids {
+    for (idx, rid) in realm_ids.into_iter().enumerate() {
         let sem_c = sem.clone();
         let client_c = client.clone();
         let token_c = token.to_string();
@@ -700,6 +925,7 @@ where
         };
         let prev_map = prev_by_realm.clone();
         let done_ctr = completed.clone();
+        let skip_ctr = skipped.clone();
         let prog_cb = on_progress.clone();
         let url = format!(
             "{}/data/wow/connected-realm/{rid}/auctions?namespace={}",
@@ -709,16 +935,46 @@ where
 
         handles.push(tokio::spawn(async move {
             let _permit = sem_c.acquire().await.ok()?;
-            let mut req = client_c
-                .get(&url)
-                .bearer_auth(&token_c)
-                .header("User-Agent", "WTFVault/0.3.5")
-                .timeout(std::time::Duration::from_secs(45));
-            if let Some(lm) = prev_lm.as_deref() {
-                req = req.header(header::IF_MODIFIED_SINCE, lm);
+            if idx > 0 {
+                tokio::time::sleep(Duration::from_millis(120)).await;
             }
 
-            let res = match req.send().await {
+            let retry_prog_cb = prog_cb.clone();
+            let done_snap = done_ctr.clone();
+            let res = match send_with_retry(
+                || {
+                    let mut req = client_c
+                        .get(&url)
+                        .bearer_auth(&token_c)
+                        .header("User-Agent", USER_AGENT)
+                        .timeout(Duration::from_secs(45));
+                    if let Some(lm) = prev_lm.as_deref() {
+                        req = req.header(header::IF_MODIFIED_SINCE, lm);
+                    }
+                    req
+                },
+                move |delay_ms, attempt, status| {
+                    let secs = (delay_ms + 999) / 1000;
+                    let cur_d = done_snap.load(Ordering::Relaxed);
+                    let pct = 14.0 + (cur_d as f32 / total_steps.max(1) as f32) * 78.0;
+                    retry_prog_cb(AuctionSyncProgress {
+                        region,
+                        phase: "scanning".into(),
+                        done: cur_d,
+                        total: total_steps,
+                        percent: pct.min(92.0),
+                        message: format!(
+                            "Rate-limited by Blizzard ({}), retrying in {}s (attempt {}/{})...",
+                            status.as_u16(),
+                            secs,
+                            attempt,
+                            MAX_BLIZZARD_RETRIES
+                        ),
+                    });
+                },
+            )
+            .await
+            {
                 Ok(r) => {
                     if r.status() == StatusCode::NOT_MODIFIED {
                         let reused = prev_map.get(&rid).cloned().unwrap_or_default();
@@ -735,17 +991,24 @@ where
                                 let agg = aggregate_single_realm(&payload);
                                 Some((rid, names, new_lm, now_unix, agg))
                             }
-                            Err(_) => None,
+                            Err(_) => {
+                                skip_ctr.fetch_add(1, Ordering::Relaxed);
+                                None
+                            }
                         }
                     } else {
+                        skip_ctr.fetch_add(1, Ordering::Relaxed);
                         None
                     }
                 }
-                Err(_) => None,
+                Err(_) => {
+                    skip_ctr.fetch_add(1, Ordering::Relaxed);
+                    None
+                }
             };
 
             let d = done_ctr.fetch_add(1, Ordering::Relaxed) + 1;
-            let pct = 10.0 + (d as f32 / total_steps.max(1) as f32) * 82.0;
+            let pct = 14.0 + (d as f32 / total_steps.max(1) as f32) * 78.0;
             prog_cb(AuctionSyncProgress {
                 region,
                 phase: "scanning".into(),
@@ -775,6 +1038,7 @@ where
     }
 
     let synced_realm_count = realm_maps.len() as u32;
+    let skipped_count = skipped.load(Ordering::Relaxed);
 
     on_progress(AuctionSyncProgress {
         region,
@@ -802,18 +1066,30 @@ where
 
     let _ = save_cached_market(data_dir, &snapshot);
 
+    let done_msg = if skipped_count > 0 {
+        format!(
+            "Synced {} {} realms ({} priced items, {} skipped)",
+            synced_realm_count,
+            region.as_str().to_uppercase(),
+            snapshot.items.len(),
+            skipped_count
+        )
+    } else {
+        format!(
+            "Synced {} {} realms ({} priced items)",
+            synced_realm_count,
+            region.as_str().to_uppercase(),
+            snapshot.items.len()
+        )
+    };
+
     on_progress(AuctionSyncProgress {
         region,
         phase: "done".into(),
         done: total_steps,
         total: total_steps,
         percent: 100.0,
-        message: format!(
-            "Synced {} {} realms ({} priced items)",
-            synced_realm_count,
-            region.as_str().to_uppercase(),
-            snapshot.items.len()
-        ),
+        message: done_msg,
     });
 
     Ok(snapshot)
@@ -822,6 +1098,58 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_retry_after_and_exponential_backoff() {
+        assert_eq!(retry_delay_ms(Some("4"), 0), 4000);
+        assert_eq!(retry_delay_ms(Some("0"), 0), 1000); // clamped min 1s
+        assert_eq!(retry_delay_ms(Some("120"), 0), 30_000); // clamped max 30s
+        assert_eq!(retry_delay_ms(Some("not-a-number"), 1), 3000);
+        assert_eq!(retry_delay_ms(None, 0), 1500);
+        assert_eq!(retry_delay_ms(None, 1), 3000);
+        assert_eq!(retry_delay_ms(None, 2), 6000);
+        assert_eq!(retry_delay_ms(None, 3), 12000);
+        assert_eq!(retry_delay_ms(None, 4), 20000);
+        assert_eq!(retry_delay_ms(None, 9), 20000);
+    }
+
+    #[test]
+    fn parses_connected_realm_search_api_page() {
+        let json = r#"{
+            "page": 1,
+            "pageSize": 100,
+            "maxPageSize": 100,
+            "pageCount": 2,
+            "results": [
+                {
+                    "data": {
+                        "id": 1084,
+                        "realms": [
+                            { "name": { "en_US": "Tarren Mill", "de_DE": "Tarren Mill" } },
+                            { "name": { "en_US": "Dentarg" } }
+                        ]
+                    }
+                },
+                {
+                    "data": {
+                        "id": 3391,
+                        "realms": [
+                            { "name": { "en_GB": "Silvermoon" } }
+                        ]
+                    }
+                }
+            ]
+        }"#;
+
+        let (page_count, realms) = parse_connected_realm_search_page(json).unwrap();
+        assert_eq!(page_count, 2);
+        assert_eq!(realms.len(), 2);
+        assert_eq!(
+            realms.get(&1084).unwrap(),
+            &vec!["Dentarg".to_string(), "Tarren Mill".to_string()]
+        );
+        assert_eq!(realms.get(&3391).unwrap(), &vec!["Silvermoon".to_string()]);
+    }
 
     #[test]
     fn aggregates_commodities_with_depth_tiers_and_weighted_median() {

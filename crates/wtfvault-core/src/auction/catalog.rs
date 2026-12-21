@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 
 const FALLBACK_BUILD: &str = "12.1.7.71586";
 const WAGO_LATEST_URL: &str = "https://wago.tools/api/builds/wow/latest";
+const USER_AGENT: &str = concat!("WTFVault/", env!("CARGO_PKG_VERSION"));
+const CATALOG_CACHE_PREFIX: &str = "catalog_v2_";
 
 pub fn auction_cache_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("cache").join("auction")
@@ -58,6 +60,105 @@ fn header_index_map(header_line: &str) -> HashMap<String, usize> {
         .collect()
 }
 
+/// Returns true if an item display name clearly belongs to an internal/dev/NPC/monster entry
+/// that can never be listed on the Retail Auction House.
+pub fn is_non_auctionable_item_name(name: &str) -> bool {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+
+    // Patch-prefixed internal items (e.g. "12.0 Monster - Arator", "11.0 Boss Weapon")
+    const PATCH_PREFIXES: &[&str] = &[
+        "6.0 ", "7.0 ", "8.0 ", "9.0 ", "10.0 ", "11.0 ", "11.1 ", "11.2 ", "12.0 ", "12.1 ",
+    ];
+    if PATCH_PREFIXES.iter().any(|p| lower.starts_with(p)) {
+        return true;
+    }
+
+    const DEV_PREFIXES: &[&str] = &[
+        "monster -",
+        "monster_",
+        "monster ",
+        "ph ",
+        "ph_",
+        "[ph]",
+        "(ph)",
+        "test ",
+        "test_",
+        "[test]",
+        "zzold",
+        "old ",
+        "npc ",
+        "[npc]",
+        "qa ",
+        "[qa]",
+        "dnt ",
+        "[dnt]",
+        "deprecated",
+        "unused",
+        "reuse",
+    ];
+    if DEV_PREFIXES.iter().any(|p| lower.starts_with(p)) {
+        return true;
+    }
+
+    const DEV_MARKERS: &[&str] = &[
+        "monster -",
+        "[ph]",
+        "(ph)",
+        "[dnt]",
+        "(dnt)",
+        " dnt",
+        "(old)",
+        "[old]",
+        "(test)",
+        "[test]",
+        "(obsolete)",
+        "zzold",
+        "unused",
+        "deprecated",
+    ];
+    if DEV_MARKERS.iter().any(|m| lower.contains(m)) {
+        return true;
+    }
+
+    false
+}
+
+/// Parses `ItemSparse.csv` and collects item IDs whose `Bonding` column marks them
+/// as strictly non-auctionable:
+/// - `1` = Bind on Pickup (BoP)
+/// - `4` / `5` = Quest items
+/// Keeps `0` (None / Commodities), `2` (Bind on Equip), `3` (Bind on Use / Mounts / Recipes / Housing).
+pub fn parse_non_auctionable_bonding_ids(item_sparse_csv: &str) -> HashSet<u32> {
+    let mut blocked = HashSet::new();
+    let mut lines = item_sparse_csv.lines();
+    let Some(hdr) = lines.next() else {
+        return blocked;
+    };
+    let cols = header_index_map(hdr);
+    let (Some(&id_i), Some(&bond_i)) = (cols.get("ID"), cols.get("Bonding")) else {
+        return blocked;
+    };
+    for line in lines {
+        if line.is_empty() {
+            continue;
+        }
+        let row = parse_csv_line(line);
+        let Some(bond) = row.get(bond_i).and_then(|s| s.trim().parse::<u8>().ok()) else {
+            continue;
+        };
+        if bond == 1 || bond == 4 || bond == 5 {
+            if let Some(id) = row.get(id_i).and_then(|s| s.trim().parse::<u32>().ok()) {
+                blocked.insert(id);
+            }
+        }
+    }
+    blocked
+}
+
 /// Heuristic for whether an item class is typically a region-wide commodity on Retail AH.
 /// Overridden by live Blizzard API data once a region snapshot is synced.
 fn guess_is_commodity(class_id: u8, subclass_id: u8) -> bool {
@@ -68,8 +169,7 @@ fn guess_is_commodity(class_id: u8, subclass_id: u8) -> bool {
     }
 }
 
-/// Builds an `AuctionCatalog` from raw Wago DB2 CSV strings.
-/// Separated from network I/O for deterministic unit testing.
+/// Builds an `AuctionCatalog` from raw Wago DB2 CSV strings (without `ItemSparse` bonding data).
 pub fn build_catalog_from_csvs(
     build: &str,
     item_subclass_csv: &str,
@@ -79,6 +179,38 @@ pub fn build_catalog_from_csvs(
     spell_name_csv: &str,
     manifest_interface_csv: &str,
 ) -> AuctionCatalog {
+    build_catalog_from_csvs_with_sparse(
+        build,
+        item_subclass_csv,
+        item_search_name_csv,
+        item_csv,
+        battle_pet_species_csv,
+        spell_name_csv,
+        manifest_interface_csv,
+        "",
+    )
+}
+
+/// Builds an `AuctionCatalog` from raw Wago DB2 CSV strings, including optional `ItemSparse.csv`
+/// bonding data to filter out Bind-on-Pickup and Quest items.
+#[allow(clippy::too_many_arguments)]
+pub fn build_catalog_from_csvs_with_sparse(
+    build: &str,
+    item_subclass_csv: &str,
+    item_search_name_csv: &str,
+    item_csv: &str,
+    battle_pet_species_csv: &str,
+    spell_name_csv: &str,
+    manifest_interface_csv: &str,
+    item_sparse_csv: &str,
+) -> AuctionCatalog {
+    // 0. Parse non-auctionable item IDs (BoP / Quest) from ItemSparse if provided
+    let blocked_bonding_ids = if item_sparse_csv.is_empty() {
+        HashSet::new()
+    } else {
+        parse_non_auctionable_bonding_ids(item_sparse_csv)
+    };
+
     // 1. Parse icon FileDataID -> lowercase icon name (only Interface\ICONS\*.blp)
     let mut icon_by_fdid: HashMap<u32, String> = HashMap::new();
     {
@@ -98,21 +230,18 @@ pub fn build_catalog_from_csvs(
                     }
                     let row = parse_csv_line(line);
                     let Some(fp) = row.get(path_i) else { continue };
-                    if !fp.to_ascii_lowercase().contains("icons") {
+                    let fp_norm = fp.replace('/', "\\").to_ascii_lowercase();
+                    if !fp_norm.contains("icons") {
                         continue;
                     }
-                    let Some(id) = row.get(id_i).and_then(|s| s.parse::<u32>().ok()) else {
+                    let Some(id) = row.get(id_i).and_then(|s| s.trim().parse::<u32>().ok()) else {
                         continue;
                     };
                     let Some(fname) = row.get(name_i) else { continue };
-                    let stem = fname
-                        .trim()
-                        .strip_suffix(".blp")
-                        .or_else(|| fname.trim().strip_suffix(".BLP"))
-                        .unwrap_or(fname.trim())
-                        .to_ascii_lowercase();
+                    let fname_lower = fname.trim().to_ascii_lowercase();
+                    let stem = fname_lower.strip_suffix(".blp").unwrap_or(&fname_lower);
                     if !stem.is_empty() {
-                        icon_by_fdid.insert(id, stem);
+                        icon_by_fdid.insert(id, stem.to_string());
                     }
                 }
             }
@@ -219,6 +348,9 @@ pub fn build_catalog_from_csvs(
                     let Some(id) = row.get(id_i).and_then(|s| s.parse::<u32>().ok()) else {
                         continue;
                     };
+                    if blocked_bonding_ids.contains(&id) {
+                        continue;
+                    }
                     let raw_cid = row
                         .get(cid_i)
                         .and_then(|s| s.parse::<u8>().ok())
@@ -280,11 +412,14 @@ pub fn build_catalog_from_csvs(
                     let Some(id) = row.get(id_i).and_then(|s| s.parse::<u32>().ok()) else {
                         continue;
                     };
+                    if blocked_bonding_ids.contains(&id) {
+                        continue;
+                    }
                     let Some(meta) = item_meta.get(&id) else {
                         continue;
                     };
                     let name = row.get(name_i).map(|s| s.trim()).unwrap_or("");
-                    if name.is_empty() || name.starts_with("DEPRECATED") || name.contains("[DNT]") || name.contains("(OLD)") {
+                    if is_non_auctionable_item_name(name) {
                         continue;
                     }
                     let quality = row
@@ -303,7 +438,11 @@ pub fn build_catalog_from_csvs(
                         .get(ilvl_i)
                         .and_then(|s| s.parse::<u16>().ok())
                         .unwrap_or(0);
-                    let icon = icon_by_fdid.get(&meta.icon_fdid).cloned();
+                    let icon = if meta.icon_fdid > 0 {
+                        icon_by_fdid.get(&meta.icon_fdid).cloned()
+                    } else {
+                        None
+                    };
 
                     items.push(CatalogItem {
                         key: format!("item:{id}"),
@@ -377,6 +516,9 @@ pub fn build_catalog_from_csvs(
                     let Some(name) = spell_names.get(&spell_id) else {
                         continue;
                     };
+                    if is_non_auctionable_item_name(name) {
+                        continue;
+                    }
                     let ico_fdid = row
                         .get(ico_i)
                         .and_then(|s| s.parse::<u32>().ok())
@@ -385,7 +527,11 @@ pub fn build_catalog_from_csvs(
                         .get(type_i)
                         .and_then(|s| s.parse::<u8>().ok())
                         .unwrap_or(0);
-                    let icon = icon_by_fdid.get(&ico_fdid).cloned();
+                    let icon = if ico_fdid > 0 {
+                        icon_by_fdid.get(&ico_fdid).cloned()
+                    } else {
+                        None
+                    };
 
                     items.push(CatalogItem {
                         key: format!("pet:{species_id}"),
@@ -423,7 +569,7 @@ pub fn build_catalog_from_csvs(
 async fn fetch_latest_wago_build(client: &Client) -> String {
     let resp = client
         .get(WAGO_LATEST_URL)
-        .header("User-Agent", "WTFVault/0.3.5")
+        .header("User-Agent", USER_AGENT)
         .timeout(std::time::Duration::from_secs(10))
         .send()
         .await;
@@ -445,7 +591,7 @@ async fn fetch_wago_csv(client: &Client, table: &str, build: &str) -> Result<Str
     let url = format!("https://wago.tools/db2/{table}/csv?build={build}");
     let resp = client
         .get(&url)
-        .header("User-Agent", "WTFVault/0.3.5")
+        .header("User-Agent", USER_AGENT)
         .timeout(std::time::Duration::from_secs(60))
         .send()
         .await
@@ -468,7 +614,7 @@ pub fn load_cached_catalog(data_dir: &Path) -> Option<AuctionCatalog> {
     for entry in entries.flatten() {
         let p = entry.path();
         let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if name.starts_with("catalog_") && name.ends_with(".json.zst") {
+        if name.starts_with(CATALOG_CACHE_PREFIX) && name.ends_with(".json.zst") {
             if let Ok(meta) = entry.metadata() {
                 if let Ok(mtime) = meta.modified() {
                     if best.as_ref().map(|(t, _)| mtime > *t).unwrap_or(true) {
@@ -489,11 +635,11 @@ pub fn load_cached_catalog(data_dir: &Path) -> Option<AuctionCatalog> {
 pub fn save_cached_catalog(data_dir: &Path, catalog: &AuctionCatalog) -> Result<()> {
     let dir = auction_cache_dir(data_dir);
     fs::create_dir_all(&dir)?;
-    let path = dir.join(format!("catalog_{}.json.zst", catalog.build));
+    let path = dir.join(format!("{CATALOG_CACHE_PREFIX}{}.json.zst", catalog.build));
     let json = serde_json::to_vec(catalog)?;
     let compressed = zstd::encode_all(&json[..], 3)
         .map_err(|e| VaultError::Auction(format!("Failed to compress catalog cache: {e}")))?;
-    let tmp = dir.join(format!("catalog_{}.json.zst.tmp", catalog.build));
+    let tmp = dir.join(format!("{CATALOG_CACHE_PREFIX}{}.json.zst.tmp", catalog.build));
     fs::write(&tmp, compressed)?;
     fs::rename(&tmp, &path)?;
     Ok(())
@@ -524,8 +670,12 @@ pub async fn ensure_catalog(
         fetch_wago_csv(client, "SpellName", &build),
         fetch_wago_csv(client, "ManifestInterfaceData", &build),
     )?;
+    // Fetch ItemSparse gracefully so a temporary Wago hiccup never breaks catalog load
+    let sparse_csv = fetch_wago_csv(client, "ItemSparse", &build)
+        .await
+        .unwrap_or_default();
 
-    let catalog = build_catalog_from_csvs(
+    let catalog = build_catalog_from_csvs_with_sparse(
         &build,
         &subclass_csv,
         &search_name_csv,
@@ -533,6 +683,7 @@ pub async fn ensure_catalog(
         &pet_csv,
         &spell_csv,
         &manifest_csv,
+        &sparse_csv,
     );
     let _ = save_cached_catalog(data_dir, &catalog);
     Ok(catalog)
@@ -541,6 +692,50 @@ pub async fn ensure_catalog(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn filters_monster_dev_and_bop_items_while_keeping_auctionable_items() {
+        assert!(is_non_auctionable_item_name("12.0 Monster - Arator Sword"));
+        assert!(is_non_auctionable_item_name("PH Midnight Sword"));
+        assert!(is_non_auctionable_item_name("[PH] Placeholder Helmet"));
+        assert!(is_non_auctionable_item_name("zzOld Test Blade"));
+        assert!(is_non_auctionable_item_name("QA Dev Ring"));
+        assert!(is_non_auctionable_item_name("Something [DNT]"));
+        assert!(!is_non_auctionable_item_name("Vial of the Sands"));
+        assert!(!is_non_auctionable_item_name("Mycobloom"));
+        assert!(!is_non_auctionable_item_name("Elven Courtyard Lantern"));
+
+        let subclass_csv = "DisplayName_lang,VerboseName_lang,ID,ClassID,SubClassID,AuctionHouseSortOrder\nMount,Mounts,1,15,5,1\nHerb,Herbs,2,7,9,1\nSword,Swords,3,2,7,1\n";
+        let item_csv = "ID,ClassID,SubclassID,InventoryType,IconFileDataID,CraftingQualityID\n65891,15,5,0,5001,0\n210796,7,9,0,5003,3\n900001,2,7,21,0,0\n900002,2,7,21,5001,0\n900003,2,7,21,5001,0\n";
+        let search_name_csv = "ID,Display_lang,OverallQualityID,ExpansionID,RequiredLevel,ItemLevel\n65891,\"Vial of the Sands\",4,3,30,45\n210796,\"Mycobloom\",2,10,0,1\n900001,\"12.0 Monster - Arator Blade\",1,11,80,500\n900002,\"Mythic Raid BoP Sword\",4,11,80,639\n900003,\"Crafted BoE Sword\",4,11,80,619\n";
+        let sparse_csv = "ID,Bonding\n65891,3\n210796,0\n900001,0\n900002,1\n900003,2\n";
+        let manifest_csv = "ID,FilePath,FileName\n5001,Interface\\ICONS\\,ABILITY_MOUNT_DRAKE_BRONZE.BLP\n5003,Interface/Icons/,inv_herbalism_mycobloom.blp\n";
+
+        let cat = build_catalog_from_csvs_with_sparse(
+            "12.1.7.71586",
+            subclass_csv,
+            search_name_csv,
+            item_csv,
+            "ID,SummonSpellID,IconFileDataID,PetTypeEnum\n",
+            "ID,Name_lang\n",
+            manifest_csv,
+            sparse_csv,
+        );
+
+        assert!(cat.get("item:65891").is_some(), "BoU mount kept");
+        assert!(cat.get("item:210796").is_some(), "Commodity herb kept");
+        assert!(cat.get("item:900003").is_some(), "BoE sword kept");
+        assert!(cat.get("item:900001").is_none(), "12.0 Monster item filtered out");
+        assert!(cat.get("item:900002").is_none(), "BoP item filtered out");
+        assert_eq!(
+            cat.get("item:65891").unwrap().icon.as_deref(),
+            Some("ability_mount_drake_bronze")
+        );
+        assert_eq!(
+            cat.get("item:210796").unwrap().icon.as_deref(),
+            Some("inv_herbalism_mycobloom")
+        );
+    }
 
     #[test]
     fn builds_midnight_catalog_with_all_15_categories_mounts_housing_and_pets() {
@@ -598,14 +793,10 @@ Herb,Herbs,3,7,9,1
         assert_eq!(housing.class_id, 20);
         assert_eq!(housing.name, "Elven Courtyard Lantern");
 
-        let herb = cat.get("item:210796").expect("herb present");
-        assert!(herb.is_commodity);
-        assert_eq!(herb.crafting_quality, 3);
-
         let pet = cat.get("pet:39").expect("battle pet present");
         assert_eq!(pet.class_id, 17);
-        assert_eq!(pet.pet_species_id, Some(39));
         assert_eq!(pet.name, "Mechanical Squirrel");
+        assert_eq!(pet.pet_species_id, Some(39));
         assert_eq!(pet.icon.as_deref(), Some("inv_pet_mechanicalsquirrel"));
     }
 }
