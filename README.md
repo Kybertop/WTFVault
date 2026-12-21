@@ -2,57 +2,51 @@
 
 Cloud-synced World of Warcraft settings manager and companion addon built with **Rust**, **Tauri v2**, **Svelte 5**, and **Tailwind CSS v4**.
 
+## Key Features (v0.2.0)
+
+- **Fast Chunked & Resumable Cloud Sync** — Packs snapshots into deterministic `.tar.zst` bundles split into 8 MiB chunks with SHA-256 verification, unchanged-snapshot fast-path, and automatic resume checkpoints.
+- **Pluggable Cloud Providers** — Native **MEGA** (20 GB free, email + password + optional 2FA stored in Windows Credential Manager), **Google Drive** (OAuth 2.0 PKCE), and **Local Folder** sync.
+- **Optional Client-Side E2EE** — `Argon2id` key derivation + `XChaCha20-Poly1305` encryption before upload.
+- **5 Non-Negotiable Safety Guards** — Empty Account Guard, WoW Process Lock Guard, Atomic Restore with 1-Click Rollback + Blizzard Server-Sync CVar Handoff, 3-Way Conflict Detection, and Rollback Retention.
+- **Granular Backup Scope & Main Account** — Choose what to back up (Addon Settings, AddOn Files, WoW Settings, Keybinds & Macros, Character Data) and pin a main account.
+- **Main Character Template & Character Management** — Search, sort, and group characters by realm; view ilvl, gold, class, faction, and inactivity; copy settings between characters or auto-apply a Main Character Template to new alts; safely delete stale/ghost character folders with automatic pre-delete rollback.
+- **Dedicated Installed AddOns View** — Search and filter Public vs Custom addons and inspect SavedVariables in the Lua AST tree.
+- **Lightweight System Tray Daemon** — Destroys WebView2 when closed to tray, keeping only the pure-Rust watcher running in the background.
+- **Auto-Installed Companion Addon (Retail Midnight 12.1.7)** — Automatically installs/updates `Interface\AddOns\WTFVault` (`## Interface: 120107`) on startup.
+
 ## Project Layout
 
-- \`addon/WTFVault/\` — Retail **Midnight 12.1.7** (\`## Interface: 120107\`) companion addon. Captures account integrity header (\`populated = true\`), character metadata (class, level, spec, realm), installed addon manifest (\`C_AddOns\`), Edit Mode layouts (\`C_EditMode\`), Talent loadouts (\`C_ClassTalents\` / \`C_Traits\`), active profiles (AceDB-3.0, ElvUI, Details, Plater, BigWigs, DBM, Cell), and handles the Blizzard server-sync CVar restore handoff.
-- \`crates/wtfvault-core/\` — Pure Rust sync engine (zero GUI deps):
-  - \`wow/\`: Multi-flavor WoW discovery, \`Config.wtf\` hardware vs portable CVar splitter, \`.toc\` scanner (Hybrid vs Full Mirror AddOns), exclusion of \`*.lua.bak\` and \`cache.md5\`.
-  - \`lua_parser/\`: Safe \`winnow\` Lua SavedVariables AST parser (never executes Lua), profile detector, and surgical \`clear_addon_settings\` with automatic pre-clear rollback.
-  - \`storage/\`: Content-addressed SHA-256 + Zstd snapshot engine, lightweight \`index.json\`, crash-safe atomic writes, and optional client-side E2EE (\`Argon2id\` + \`XChaCha20-Poly1305\`).
-  - \`safety/\`: All 5 safety guards — Empty Account Guard, WoW Process Lock Guard, Atomic Restore + 1-Click Rollback + Blizzard Server-Sync Handoff, 3-Way Conflict Detection, and Rollback Retention.
-  - \`cloud/\`: Pluggable async \`CloudProvider\` trait with \`GoogleDriveProvider\` (OAuth 2.0 PKCE loopback + Windows Credential Manager via \`keyring\`) and \`LocalDirProvider\` for offline/E2E testing.
-- \`app/\` — Tauri v2 desktop application + Svelte 5 dark-mode UI:
-  - Destroys WebView2 when closed to System Tray (leaving only the pure-Rust daemon running at ~8-15 MB RAM).
-  - Debounced \`notify\` watcher, \`Wow.exe\` exit watcher with queued restore support, custom frameless bottom-right pop-out alert window (\`/popout\`).
+- `addon/WTFVault/` — Retail **Midnight 12.1.7** companion addon (account integrity header, character metadata including gold/ilvl/guild/zone, `C_AddOns` manifest, Edit Mode layouts, Talent loadouts, active profiles, `/wv setmain`).
+- `crates/wtfvault-core/` — Pure Rust sync engine (zero GUI dependencies): `wow/`, `lua_parser/`, `storage/`, `safety/`, `cloud/`.
+- `app/` — Tauri v2 desktop application (`src-tauri/`) + Svelte 5 dark-mode UI (`src/`).
 
-## Installing the Companion Addon
+## Quickstart (Windows Portable Release)
 
-Copy \`addon/WTFVault\` into:
-\`\`\`
-C:\Program Files (x86)\World of Warcraft\_retail_\Interface\AddOns\WTFVault
-\`\`\`
-Use \`/wtfvault\` or \`/wv\` in-game to open the status window, or \`/wv sync\` to capture a snapshot immediately.
+1. Download `WTFVault.exe` (or `WTFVault-v0.2.0-windows-x64-portable.zip`) from the [Releases](../../releases) page.
+2. Double-click `WTFVault.exe` — no installation required (requires Windows 10/11 with Microsoft Edge WebView2 Runtime).
+3. All configuration, rollbacks, and sync checkpoints are stored cleanly in `%LOCALAPPDATA%\kybertop\WTFVault`.
 
-## Running & Building on Windows
+## Building from Source on Windows
 
 ### Prerequisites
-- Rust toolchain (\`rustup\`) + MSVC Build Tools (Visual Studio Build Tools with C++ workload)
+- Rust toolchain (`rustup`, MSRV 1.85+) + MSVC Build Tools (Visual Studio Build Tools with C++ workload)
 - Node.js 20+ and npm
-- Tauri CLI: \`cargo install tauri-cli --version "^2"\`
 
 ### 1. Run Core Automated Tests
-\`\`\`powershell
+```powershell
 cargo test --workspace
-\`\`\`
+```
 
-### 2. Run Desktop App in Dev Mode
-\`\`\`powershell
+### 2. Build Frontend
+```powershell
 cd app
 npm install
-cargo tauri dev
-\`\`\`
+npm run build
+```
 
-### 3. Build Windows Installer (.msi / .exe)
-\`\`\`powershell
-cd app
-npm install
-cargo tauri build
-\`\`\`
-
-## Setting Up Google Drive OAuth (Personal Free Setup)
-
-1. Open [Google Cloud Console](https://console.cloud.google.com/) and create a project (e.g. \`WTFVault\`).
-2. Enable the **Google Drive API**.
-3. Go to **APIs & Services -> OAuth consent screen**, choose **External** (Testing mode) and add your own Google account as a Test User.
-4. Go to **Credentials -> Create Credentials -> OAuth client ID**, choose **Desktop app**.
-5. Paste the generated **Client ID** (and optional Client Secret) into **WTFVault -> Cloud & Security -> Google Drive** and click **Sign in with Google**.
+### 3. Build Standalone Release Binary (Embedded UI)
+```powershell
+cd app/src-tauri
+cargo build --release --features custom-protocol
+```
+The standalone executable is output to `app/src-tauri/target/release/wtfvault-app.exe`.

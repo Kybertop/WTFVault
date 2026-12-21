@@ -5,5 +5,11 @@ app/dist
 app/.svelte-kit
 app/src-tauri/target
 app/src-tauri/gen
-.DS_Store
+releases/
+*.pdb
 *.log
+*.zip
+.env
+.env.*
+.DS_Store
+Thumbs.db
