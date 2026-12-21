@@ -3,9 +3,21 @@
   import type { ChangelogRelease } from "../lib/types";
   import { getChangelog, openExternalUrl } from "../lib/api";
 
-  const CURRENT_VERSION = "0.3.3";
+  const CURRENT_VERSION = "0.3.5";
 
   const OFFLINE_FALLBACK: ChangelogRelease[] = [
+    {
+      tag_name: "v0.3.5",
+      version: "0.3.5",
+      name: "WTFVault v0.3.5",
+      published_at: "2026-12-21T10:30:00Z",
+      html_url: "https://github.com/Kybertop/WTFVault/releases/tag/v0.3.5",
+      body: [
+        "- Added full Retail Auction House Browser (EU & US) with all 15 Midnight 12.1.7 in-game categories including Housing, Profession Equipment, Battle Pets, Mounts, and live WoW Token.",
+        "- Added direct Blizzard Battle.net Game Data AH API sync (10-way concurrent with If-Modified-Since & local zstd cache) with sub-2ms local search and cross-realm comparison (Cheapest Realm to Buy vs Highest Realm to Sell).",
+        "- Added right-click Auction Favorites synced across PCs via cloud settings.json, plus region-wide Commodity Price Depth Ladder.",
+      ].join("\n"),
+    },
     {
       tag_name: "v0.3.4",
       version: "0.3.4",
