@@ -11,7 +11,7 @@ use crate::config::{AccountSyncState, AppConfig};
 use crate::error::{Result, VaultError};
 use crate::safety::conflict::{compute_sync_diff, SyncDiff, SyncState};
 use crate::safety::guards::{evaluate_empty_account_guard, ProcessChecker};
-use crate::safety::restore::{restore_snapshot, RestoreOptions, RollbackReceipt};
+use crate::safety::restore::{restore_snapshot_with_progress, RestoreOptions, RollbackReceipt};
 use crate::storage::bundle::{
     checkpoint_path, load_checkpoint, pack_bundle_chunks, remove_checkpoint, save_checkpoint,
     PendingSyncCheckpoint, ProgressCallback, SyncProgress, CHUNK_SIZE,
@@ -435,6 +435,53 @@ pub async fn restore_account_from_cloud(
     process_checker: &dyn ProcessChecker,
     options: &RestoreOptions,
 ) -> Result<RollbackReceipt> {
+    restore_account_from_cloud_with_progress(
+        provider,
+        wow_root,
+        flavor,
+        account_id,
+        manifest_path,
+        data_dir,
+        config,
+        crypto,
+        process_checker,
+        options,
+        None,
+    )
+    .await
+}
+
+pub async fn restore_account_from_cloud_with_progress(
+    provider: &dyn CloudProvider,
+    wow_root: &Path,
+    flavor: &str,
+    account_id: &str,
+    manifest_path: Option<&str>,
+    data_dir: &Path,
+    config: &mut AppConfig,
+    crypto: &CryptoConfig,
+    process_checker: &dyn ProcessChecker,
+    options: &RestoreOptions,
+    progress: Option<ProgressCallback>,
+) -> Result<RollbackReceipt> {
+    let key = AppConfig::account_key(flavor, account_id);
+    emit_progress(
+        &progress,
+        SyncProgress {
+            account_key: key.clone(),
+            operation: "restore".into(),
+            phase: "downloading".into(),
+            percent: 2.0,
+            completed_bytes: 0,
+            total_bytes: 0,
+            completed_items: 0,
+            total_items: 0,
+            speed_bytes_per_sec: 0,
+            eta_seconds: None,
+            message: "Fetching cloud backup manifest...".into(),
+        },
+    );
+
     let target_manifest_path = match manifest_path {
         Some(p) => p.to_string(),
         None => {
@@ -442,18 +489,17 @@ pub async fn restore_account_from_cloud(
                 .get_index()
                 .await?
                 .ok_or_else(|| VaultError::Cloud("No cloud index found".into()))?;
-            let key = AppConfig::account_key(flavor, account_id);
             index
                 .accounts
                 .get(&key)
-                .ok_or_else(|| VaultError::AccountNotFound(key))?
+                .ok_or_else(|| VaultError::AccountNotFound(key.clone()))?
                 .latest_manifest_path
                 .clone()
         }
     };
 
     let manifest = fetch_cloud_manifest(provider, &target_manifest_path).await?;
-    let receipt = restore_snapshot(
+    let receipt = restore_snapshot_with_progress(
         provider,
         &manifest,
         wow_root,
@@ -461,8 +507,20 @@ pub async fn restore_account_from_cloud(
         crypto,
         process_checker,
         options,
+        progress,
     )
     .await?;
-    config.set_base_manifest_hash(flavor, account_id, manifest.manifest_hash);
+    config.set_base_manifest_hash(flavor, account_id, manifest.manifest_hash.clone());
+    config.account_sync_states.insert(
+        key,
+        AccountSyncState {
+            last_synced_utc: Utc::now(),
+            last_snapshot_id: target_manifest_path,
+            last_snapshot_hash: manifest.manifest_hash,
+            last_total_bytes: manifest.total_uncompressed_bytes,
+            last_file_count: manifest.files.len(),
+            provider: format!("{:?}", config.active_cloud_provider),
+        },
+    );
     Ok(receipt)
 }

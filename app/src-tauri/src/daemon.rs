@@ -11,7 +11,8 @@ use wtfvault_core::storage::crypto::CryptoConfig;
 use wtfvault_core::config::AppConfig;
 use wtfvault_core::wow::char_clone::copy_character_settings;
 use wtfvault_core::wow::discovery::{discover_accounts, discover_flavors};
-use wtfvault_core::{backup_account, restore_account_from_cloud};
+use wtfvault_core::storage::bundle::SyncProgress;
+use wtfvault_core::{backup_account, restore_account_from_cloud_with_progress};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PopoutPayload {
@@ -63,7 +64,28 @@ pub fn start_background_daemon(app: AppHandle, state: Arc<AppState>) {
                             .map(CryptoConfig::with_passphrase)
                             .unwrap_or_else(CryptoConfig::none);
                         let mut cfg_mut = cfg_snapshot;
-                        let res = restore_account_from_cloud(
+                        let acc_key = AppConfig::account_key(&queued.flavor, &queued.account_id);
+                        let _ = app_loop.emit(
+                            "sync-progress",
+                            &SyncProgress {
+                                account_key: acc_key.clone(),
+                                operation: "restore".into(),
+                                phase: "downloading".into(),
+                                percent: 2.0,
+                                completed_bytes: 0,
+                                total_bytes: 0,
+                                completed_items: 0,
+                                total_items: 0,
+                                speed_bytes_per_sec: 0,
+                                eta_seconds: None,
+                                message: "WoW closed - starting automatic download from cloud...".into(),
+                            },
+                        );
+                        let app_emit = app_loop.clone();
+                        let progress_cb = Arc::new(move |p: SyncProgress| {
+                            let _ = app_emit.emit("sync-progress", &p);
+                        });
+                        let res = restore_account_from_cloud_with_progress(
                             provider.as_ref(),
                             &wow_root,
                             &queued.flavor,
@@ -74,11 +96,13 @@ pub fn start_background_daemon(app: AppHandle, state: Arc<AppState>) {
                             &crypto,
                             &checker,
                             &queued.options,
+                            Some(progress_cb),
                         )
                         .await;
                         match res {
                             Ok(_) => {
                                 state_loop.save_config(cfg_mut).await;
+                                let _ = app_loop.emit("wtf-files-changed", ());
                                 show_popout(
                                     &app_loop,
                                     PopoutPayload {
@@ -93,12 +117,29 @@ pub fn start_background_daemon(app: AppHandle, state: Arc<AppState>) {
                                 );
                             }
                             Err(e) => {
+                                let msg = e.to_string();
+                                let _ = app_loop.emit(
+                                    "sync-progress",
+                                    &SyncProgress {
+                                        account_key: acc_key,
+                                        operation: "restore".into(),
+                                        phase: "error".into(),
+                                        percent: 0.0,
+                                        completed_bytes: 0,
+                                        total_bytes: 0,
+                                        completed_items: 0,
+                                        total_items: 0,
+                                        speed_bytes_per_sec: 0,
+                                        eta_seconds: None,
+                                        message: msg.clone(),
+                                    },
+                                );
                                 show_popout(
                                     &app_loop,
                                     PopoutPayload {
                                         severity: "error".into(),
                                         title: "Queued restore failed".into(),
-                                        message: e.to_string(),
+                                        message: msg,
                                         account_id: Some(queued.account_id),
                                     },
                                 );

@@ -10,7 +10,7 @@
   }: {
     runningWow: string | null;
     syncStatusLabel: string;
-    syncStatusTone: "emerald" | "amber" | "crimson" | "muted";
+    syncStatusTone: "emerald" | "blue" | "amber" | "crimson" | "muted";
     cloudConnected: boolean;
   } = $props();
 
@@ -25,13 +25,25 @@
   }
 
   let dotClass = $derived(
-    syncStatusTone === "emerald"
-      ? "bg-[#34C77B]"
+    syncStatusTone === "blue"
+      ? "bg-[#5B8DEF] animate-pulse"
+      : syncStatusTone === "emerald"
+        ? "bg-[#34C77B]"
+        : syncStatusTone === "amber"
+          ? "bg-[#E5A93B] animate-pulse"
+          : syncStatusTone === "crimson"
+            ? "bg-[#E55353]"
+            : "bg-[#5A6170]"
+  );
+
+  let textClass = $derived(
+    syncStatusTone === "blue"
+      ? "text-[#EDEFF5]"
       : syncStatusTone === "amber"
-        ? "bg-[#E5A93B]"
+        ? "text-[#E5A93B]"
         : syncStatusTone === "crimson"
-          ? "bg-[#E55353]"
-          : "bg-[#5A6170]"
+          ? "text-[#E55353]"
+          : "text-[#8E95A5]"
   );
 </script>
 
@@ -47,7 +59,7 @@
       </svg>
     </div>
     <span class="text-[13px] font-semibold tracking-tight text-[#EDEFF5]">WTFVault</span>
-    <span class="text-[11px] font-mono-code text-[#5A6170]">v0.1.0</span>
+    <span class="text-[11px] font-mono-code text-[#5A6170]">v0.2.1</span>
   </div>
 
   <div data-tauri-drag-region class="flex items-center gap-2">
@@ -58,9 +70,9 @@
       </div>
     {/if}
 
-    <div class="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#161920] border border-white/[0.06] text-[11px] text-[#8E95A5]">
+    <div class="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#161920] border border-white/[0.06] text-[11px] {textClass}">
       <span class="w-1.5 h-1.5 rounded-full {dotClass}"></span>
-      <span>{cloudConnected ? syncStatusLabel : "Cloud Offline"}</span>
+      <span class="font-mono-code tabular-nums">{cloudConnected ? syncStatusLabel : "Cloud Offline"}</span>
     </div>
   </div>
 

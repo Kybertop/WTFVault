@@ -55,6 +55,60 @@
     accounts.find((a) => a.flavor + "::" + a.account_id === selectedKey) ?? null
   );
 
+  let cloudProviderLabel = $derived(
+    bootstrap?.config.active_cloud_provider === "mega"
+      ? "MEGA"
+      : bootstrap?.config.active_cloud_provider === "google_drive"
+        ? "Google Drive"
+        : "Local Folder"
+  );
+
+  let headerStatus = $derived.by((): {
+    label: string;
+    tone: "emerald" | "blue" | "amber" | "crimson" | "muted";
+  } => {
+    if (syncProgress) {
+      const pct = Math.round(syncProgress.percent);
+      const eta =
+        syncProgress.eta_seconds !== null && syncProgress.eta_seconds > 0
+          ? " - " + syncProgress.eta_seconds + "s"
+          : "";
+      switch (syncProgress.phase) {
+        case "queued":
+          return { label: "Waiting for WoW to close...", tone: "amber" };
+        case "downloading":
+          return { label: "Downloading " + pct + "%" + eta, tone: "blue" };
+        case "verifying":
+          return { label: "Verifying archive...", tone: "blue" };
+        case "rollback":
+          return { label: "Saving rollback...", tone: "blue" };
+        case "applying":
+          return { label: "Applying files...", tone: "blue" };
+        case "scanning":
+        case "packing":
+          return { label: "Preparing backup...", tone: "blue" };
+        case "uploading":
+          return { label: "Uploading " + pct + "%" + eta, tone: "blue" };
+        case "done":
+          return { label: "Synced", tone: "emerald" };
+        case "error":
+          return { label: "Sync error", tone: "crimson" };
+      }
+    }
+    if (busy) return { label: "Working...", tone: "blue" };
+    if (selectedKey && bootstrap?.config.account_sync_states[selectedKey]) {
+      return { label: "Synced", tone: "emerald" };
+    }
+    return {
+      label: "Ready",
+      tone: bootstrap?.running_wow_process
+        ? "amber"
+        : bootstrap?.cloud_auth.connected
+          ? "emerald"
+          : "muted",
+    };
+  });
+
   async function refreshAll() {
     const [bs, accs, rbs] = await Promise.all([
       getAppState(),
@@ -195,6 +249,12 @@
     listen("wtf-files-changed", () => {
       refreshAll();
     }).then((u) => unsubs.push(u));
+    listen<SyncProgress>("sync-progress", (ev) => {
+      syncProgress = ev.payload;
+      if (ev.payload.phase === "done") {
+        refreshAll();
+      }
+    }).then((u) => unsubs.push(u));
     return () => {
       for (const u of unsubs) u();
     };
@@ -212,8 +272,8 @@
     <Titlebar
       runningWow={bootstrap.running_wow_process}
       cloudConnected={bootstrap.cloud_auth.connected}
-      syncStatusLabel={busy ? "Syncing..." : "Ready"}
-      syncStatusTone={bootstrap.running_wow_process ? "amber" : bootstrap.cloud_auth.connected ? "emerald" : "muted"}
+      syncStatusLabel={headerStatus.label}
+      syncStatusTone={headerStatus.tone}
     />
 
     <div class="flex-1 flex min-h-0">
@@ -304,8 +364,8 @@
                   {#if syncProgress.eta_seconds !== null && syncProgress.phase !== "done"}
                     <span>ETA ~{syncProgress.eta_seconds}s</span>
                   {/if}
-                  <span class="{syncProgress.phase === 'error' ? 'text-[#E55353]' : syncProgress.phase === 'done' ? 'text-[#34C77B]' : 'text-[#5B8DEF]'} font-semibold">
-                    {Math.round(syncProgress.percent)}%
+                  <span class="{syncProgress.phase === 'error' ? 'text-[#E55353]' : syncProgress.phase === 'done' ? 'text-[#34C77B]' : syncProgress.phase === 'queued' ? 'text-[#E5A93B]' : 'text-[#5B8DEF]'} font-semibold">
+                    {syncProgress.phase === "queued" ? "QUEUED" : Math.round(syncProgress.percent) + "%"}
                   </span>
                 </div>
               </div>
@@ -351,6 +411,8 @@
         wowRunning={Boolean(bootstrap.running_wow_process)}
         defaultConfigMode={bootstrap.config.default_config_restore_mode}
         addonsSyncMode={bootstrap.config.addons_sync_mode}
+        {cloudProviderLabel}
+        {syncProgress}
         {busy}
         onClose={() => (activeDiff = null)}
         onUploadLocal={(force) => handleBackupNow(force)}

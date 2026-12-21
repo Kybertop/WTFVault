@@ -28,7 +28,7 @@ use wtfvault_core::wow::discovery::{
     DetectedWowInstallation, FlavorInfo,
 };
 use wtfvault_core::{
-    backup_account_with_progress, compare_account_with_cloud, restore_account_from_cloud,
+    backup_account_with_progress, compare_account_with_cloud, restore_account_from_cloud_with_progress,
     BackupResult,
 };
 
@@ -520,6 +520,7 @@ pub async fn run_backup(
 
 #[tauri::command]
 pub async fn run_restore(
+    app: AppHandle,
     state: State<'_, Arc<AppState>>,
     flavor: String,
     account_id: String,
@@ -528,6 +529,7 @@ pub async fn run_restore(
     queue_if_wow_running: bool,
 ) -> Result<Option<RollbackReceipt>, String> {
     let checker = SysinfoProcessChecker;
+    let acc_key = AppConfig::account_key(&flavor, &account_id);
     if let Some(proc_name) = checker.running_wow_process() {
         if queue_if_wow_running {
             state
@@ -538,6 +540,22 @@ pub async fn run_restore(
                     options,
                 })
                 .await;
+            let _ = app.emit(
+                "sync-progress",
+                &SyncProgress {
+                    account_key: acc_key,
+                    operation: "restore".into(),
+                    phase: "queued".into(),
+                    percent: 0.0,
+                    completed_bytes: 0,
+                    total_bytes: 0,
+                    completed_items: 0,
+                    total_items: 0,
+                    speed_bytes_per_sec: 0,
+                    eta_seconds: None,
+                    message: format!("Queued - waiting for World of Warcraft ({proc_name}) to close..."),
+                },
+            );
             return Ok(None);
         }
         return Err(format!(
@@ -554,7 +572,11 @@ pub async fn run_restore(
     let crypto = pass
         .map(CryptoConfig::with_passphrase)
         .unwrap_or_else(CryptoConfig::none);
-    let receipt = restore_account_from_cloud(
+    let app_emit = app.clone();
+    let progress_cb = Arc::new(move |p: SyncProgress| {
+        let _ = app_emit.emit("sync-progress", &p);
+    });
+    let res = restore_account_from_cloud_with_progress(
         provider.as_ref(),
         &wow_root,
         &flavor,
@@ -565,11 +587,35 @@ pub async fn run_restore(
         &crypto,
         &checker,
         &options,
+        Some(progress_cb),
     )
-    .await
-    .map_err(map_err)?;
-    state.save_config(cfg).await;
-    Ok(Some(receipt))
+    .await;
+    match res {
+        Ok(receipt) => {
+            state.save_config(cfg).await;
+            Ok(Some(receipt))
+        }
+        Err(e) => {
+            let msg = e.to_string();
+            let _ = app.emit(
+                "sync-progress",
+                &SyncProgress {
+                    account_key: acc_key,
+                    operation: "restore".into(),
+                    phase: "error".into(),
+                    percent: 0.0,
+                    completed_bytes: 0,
+                    total_bytes: 0,
+                    completed_items: 0,
+                    total_items: 0,
+                    speed_bytes_per_sec: 0,
+                    eta_seconds: None,
+                    message: msg.clone(),
+                },
+            );
+            Err(msg)
+        }
+    }
 }
 
 #[tauri::command]

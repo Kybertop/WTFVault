@@ -4,7 +4,7 @@ use crate::error::{Result, VaultError};
 use crate::lua_parser::editor::set_restore_pending_sync_cvars;
 use crate::safety::guards::ProcessChecker;
 use crate::storage::atomic::atomic_write_bytes;
-use crate::storage::bundle::unpack_bundle_chunks;
+use crate::storage::bundle::{unpack_bundle_chunks, ProgressCallback, SyncProgress};
 use crate::storage::crypto::{sha256_hex, CryptoConfig};
 use crate::storage::snapshot::{decode_blob, FileKind, SnapshotManifest};
 use crate::wow::config_wtf::{
@@ -14,6 +14,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 use walkdir::WalkDir;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -58,6 +59,12 @@ fn rel_to_path(root: &Path, rel: &str) -> PathBuf {
     p
 }
 
+fn emit_restore_progress(cb: &Option<ProgressCallback>, progress: SyncProgress) {
+    if let Some(f) = cb {
+        f(progress);
+    }
+}
+
 pub async fn restore_snapshot(
     provider: &dyn CloudProvider,
     manifest: &SnapshotManifest,
@@ -66,6 +73,29 @@ pub async fn restore_snapshot(
     crypto: &CryptoConfig,
     process_checker: &dyn ProcessChecker,
     options: &RestoreOptions,
+) -> Result<RollbackReceipt> {
+    restore_snapshot_with_progress(
+        provider,
+        manifest,
+        wow_root,
+        data_dir,
+        crypto,
+        process_checker,
+        options,
+        None,
+    )
+    .await
+}
+
+pub async fn restore_snapshot_with_progress(
+    provider: &dyn CloudProvider,
+    manifest: &SnapshotManifest,
+    wow_root: &Path,
+    data_dir: &Path,
+    crypto: &CryptoConfig,
+    process_checker: &dyn ProcessChecker,
+    options: &RestoreOptions,
+    progress: Option<ProgressCallback>,
 ) -> Result<RollbackReceipt> {
     // Guard 2: Hard-block while WoW is running
     if let Some(proc_name) = process_checker.running_wow_process() {
@@ -77,14 +107,43 @@ pub async fn restore_snapshot(
     let staging_dir = data_dir.join("staging").join(&job_id);
     std::fs::create_dir_all(&staging_dir)?;
 
+    let account_key = format!("{}::{}", manifest.flavor, manifest.account_id);
+    let source_pc = if manifest.machine_name.trim().is_empty() {
+        "Cloud".to_string()
+    } else {
+        manifest.machine_name.clone()
+    };
+
     // Step 1 & 2: Download, decode, and verify exact SHA-256 of EVERY file into staging
     let mut verified_files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    let dl_start = Instant::now();
     if !manifest.chunks.is_empty() {
         // v2 fast chunked tar.zst bundle
         let mut sorted_chunks = manifest.chunks.clone();
         sorted_chunks.sort_by_key(|c| c.index);
-        let mut chunks_data = Vec::with_capacity(sorted_chunks.len());
-        for chunk in &sorted_chunks {
+        let total_chunks = sorted_chunks.len();
+        let total_dl_bytes: u64 = sorted_chunks.iter().map(|c| c.size_bytes).sum();
+        let mut downloaded_bytes: u64 = 0;
+
+        emit_restore_progress(
+            &progress,
+            SyncProgress {
+                account_key: account_key.clone(),
+                operation: "restore".into(),
+                phase: "downloading".into(),
+                percent: 5.0,
+                completed_bytes: 0,
+                total_bytes: total_dl_bytes,
+                completed_items: 0,
+                total_items: total_chunks,
+                speed_bytes_per_sec: 0,
+                eta_seconds: None,
+                message: format!("Downloading chunk 1/{total_chunks} from cloud ({source_pc})..."),
+            },
+        );
+
+        let mut chunks_data = Vec::with_capacity(total_chunks);
+        for (idx, chunk) in sorted_chunks.iter().enumerate() {
             let data = provider.download_blob(&chunk.sha256).await?;
             let actual = sha256_hex(&data);
             if actual != chunk.sha256 {
@@ -95,8 +154,48 @@ pub async fn restore_snapshot(
                     actual,
                 });
             }
+            downloaded_bytes += data.len() as u64;
+            let elapsed = dl_start.elapsed().as_secs_f64().max(0.05);
+            let speed = (downloaded_bytes as f64 / elapsed) as u64;
+            let remaining = total_dl_bytes.saturating_sub(downloaded_bytes);
+            let eta = if speed > 0 { Some(remaining / speed) } else { None };
+            let pct = 5.0 + (downloaded_bytes as f32 / total_dl_bytes.max(1) as f32) * 60.0;
+
+            emit_restore_progress(
+                &progress,
+                SyncProgress {
+                    account_key: account_key.clone(),
+                    operation: "restore".into(),
+                    phase: "downloading".into(),
+                    percent: pct.min(65.0),
+                    completed_bytes: downloaded_bytes,
+                    total_bytes: total_dl_bytes,
+                    completed_items: idx + 1,
+                    total_items: total_chunks,
+                    speed_bytes_per_sec: speed,
+                    eta_seconds: eta,
+                    message: format!("Downloading chunk {}/{total_chunks} from cloud...", idx + 1),
+                },
+            );
             chunks_data.push(data);
         }
+
+        emit_restore_progress(
+            &progress,
+            SyncProgress {
+                account_key: account_key.clone(),
+                operation: "restore".into(),
+                phase: "verifying".into(),
+                percent: 68.0,
+                completed_bytes: downloaded_bytes,
+                total_bytes: total_dl_bytes,
+                completed_items: total_chunks,
+                total_items: total_chunks,
+                speed_bytes_per_sec: 0,
+                eta_seconds: None,
+                message: "Verifying checksums & unpacking archive...".into(),
+            },
+        );
         let extracted = unpack_bundle_chunks(&chunks_data, manifest.encrypted, crypto)?;
         for (rel_path, entry) in &manifest.files {
             if !options.restore_addons
@@ -125,7 +224,34 @@ pub async fn restore_snapshot(
         }
     } else {
         // v1 legacy per-file blobs fallback
-        for (rel_path, entry) in &manifest.files {
+        let total_files = manifest.files.len().max(1);
+        let total_dl_bytes = manifest.total_uncompressed_bytes;
+        let mut downloaded_bytes: u64 = 0;
+        for (idx, (rel_path, entry)) in manifest.files.iter().enumerate() {
+            if idx == 0 || (idx + 1) % 25 == 0 || idx + 1 == total_files {
+                let elapsed = dl_start.elapsed().as_secs_f64().max(0.05);
+                let speed = (downloaded_bytes as f64 / elapsed) as u64;
+                let remaining = total_dl_bytes.saturating_sub(downloaded_bytes);
+                let eta = if speed > 0 { Some(remaining / speed) } else { None };
+                let pct = 5.0 + ((idx + 1) as f32 / total_files as f32) * 60.0;
+                emit_restore_progress(
+                    &progress,
+                    SyncProgress {
+                        account_key: account_key.clone(),
+                        operation: "restore".into(),
+                        phase: "downloading".into(),
+                        percent: pct.min(65.0),
+                        completed_bytes: downloaded_bytes,
+                        total_bytes: total_dl_bytes,
+                        completed_items: idx + 1,
+                        total_items: total_files,
+                        speed_bytes_per_sec: speed,
+                        eta_seconds: eta,
+                        message: format!("Downloading file {}/{total_files} from cloud...", idx + 1),
+                    },
+                );
+            }
+            downloaded_bytes += entry.uncompressed_bytes;
             if !options.restore_addons
                 && matches!(
                     entry.kind,
@@ -151,6 +277,23 @@ pub async fn restore_snapshot(
         }
     }
 
+    emit_restore_progress(
+        &progress,
+        SyncProgress {
+            account_key: account_key.clone(),
+            operation: "restore".into(),
+            phase: "rollback".into(),
+            percent: 80.0,
+            completed_bytes: manifest.total_uncompressed_bytes,
+            total_bytes: manifest.total_uncompressed_bytes,
+            completed_items: verified_files.len(),
+            total_items: verified_files.len(),
+            speed_bytes_per_sec: 0,
+            eta_seconds: None,
+            message: "Saving safety rollback of current PC...".into(),
+        },
+    );
+
     // Step 3: Snapshot current local files into rollbacks/<ts>_<account>
     let ts = Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
     let safe_acc = manifest.account_id.replace(['#', '/', '\\', ':'], "_");
@@ -172,6 +315,23 @@ pub async fn restore_snapshot(
             backed_up_files.push(rel_path.clone());
         }
     }
+
+    emit_restore_progress(
+        &progress,
+        SyncProgress {
+            account_key: account_key.clone(),
+            operation: "restore".into(),
+            phase: "applying".into(),
+            percent: 88.0,
+            completed_bytes: 0,
+            total_bytes: manifest.total_uncompressed_bytes,
+            completed_items: 0,
+            total_items: verified_files.len(),
+            speed_bytes_per_sec: 0,
+            eta_seconds: None,
+            message: format!("Applying & overwriting {} WTF files on this PC...", verified_files.len()),
+        },
+    );
 
     // Step 4: Apply staged files atomically (with Config.wtf split & optional sync CVar handoff)
     let mut restored_files = Vec::new();
@@ -248,6 +408,27 @@ pub async fn restore_snapshot(
     atomic_write_bytes(&backup_dir.join("receipt.json"), &receipt_bytes)?;
     let _ = std::fs::remove_dir_all(&staging_dir);
     let _ = prune_rollbacks(&rollbacks_root, options.rollback_retention);
+
+    emit_restore_progress(
+        &progress,
+        SyncProgress {
+            account_key,
+            operation: "restore".into(),
+            phase: "done".into(),
+            percent: 100.0,
+            completed_bytes: manifest.total_uncompressed_bytes,
+            total_bytes: manifest.total_uncompressed_bytes,
+            completed_items: receipt.restored_files.len(),
+            total_items: receipt.restored_files.len(),
+            speed_bytes_per_sec: 0,
+            eta_seconds: Some(0),
+            message: format!(
+                "Restore complete! {} files restored from {}.",
+                receipt.restored_files.len(),
+                source_pc
+            ),
+        },
+    );
 
     Ok(receipt)
 }

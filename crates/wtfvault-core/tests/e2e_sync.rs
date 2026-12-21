@@ -323,3 +323,60 @@ async fn full_e2e_backup_restore_rollback_and_guards() {
     assert_eq!(diff.state, SyncState::LocalAhead);
     assert!(diff.changed_addons.iter().any(|a| a == "ElvUI"));
 }
+
+
+#[tokio::test]
+async fn restore_emits_live_progress_phases_and_updates_sync_state() {
+    let dir = tempdir().unwrap();
+    let pc_a = dir.path().join("pc_a");
+    let pc_b = dir.path().join("pc_b");
+    let cloud_dir = dir.path().join("cloud");
+    let data_dir = dir.path().join("data");
+    create_fake_wow(&pc_a, "RTX 4090", "0.65", "Main");
+    create_fake_wow(&pc_b, "RTX 4060", "0.80", "Alt");
+
+    let provider = LocalDirProvider::new(&cloud_dir).unwrap();
+    let crypto = CryptoConfig::none();
+    let mut cfg_a = AppConfig::default();
+    cfg_a.machine_name = "KAYLE-PC".into();
+    let _ = backup_account(&provider, &pc_a, "_retail_", "12345678#1", &mut cfg_a, &crypto, false)
+        .await
+        .unwrap();
+
+    let phases = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let phases_clone = phases.clone();
+    let cb: wtfvault_core::storage::bundle::ProgressCallback =
+        std::sync::Arc::new(move |p| {
+            phases_clone.lock().unwrap().push(p.phase);
+        });
+
+    let mut cfg_b = AppConfig::default();
+    let checker = MockProcessChecker { running: None };
+    let receipt = wtfvault_core::restore_account_from_cloud_with_progress(
+        &provider,
+        &pc_b,
+        "_retail_",
+        "12345678#1",
+        None,
+        &data_dir,
+        &mut cfg_b,
+        &crypto,
+        &checker,
+        &RestoreOptions::default(),
+        Some(cb),
+    )
+    .await
+    .unwrap();
+
+    assert!(!receipt.restored_files.is_empty());
+    let recorded = phases.lock().unwrap().clone();
+    for expected in ["downloading", "verifying", "rollback", "applying", "done"] {
+        assert!(
+            recorded.iter().any(|p| p == expected),
+            "Missing phase {expected} in {:?}",
+            recorded
+        );
+    }
+    let key = AppConfig::account_key("_retail_", "12345678#1");
+    assert!(cfg_b.account_sync_states.contains_key(&key));
+}
