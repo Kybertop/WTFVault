@@ -1,52 +1,73 @@
+<div align="center">
+
 # WTFVault
 
-Cloud-synced World of Warcraft settings manager and companion addon built with **Rust**, **Tauri v2**, **Svelte 5**, and **Tailwind CSS v4**.
+**Fast, safe cloud sync & profile manager for World of Warcraft Retail (`WTF/`, SavedVariables & AddOns).**
 
-## Key Features (v0.2.0)
+[![Latest Release](https://img.shields.io/github/v/release/Kybertop/WTFVault?style=for-the-badge&color=5B8DEF&label=Release)](https://github.com/Kybertop/WTFVault/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/Kybertop/WTFVault/total?style=for-the-badge&color=22C55E&label=Downloads)](https://github.com/Kybertop/WTFVault/releases)
+[![Stars](https://img.shields.io/github/stars/Kybertop/WTFVault?style=for-the-badge&color=F59E0B&label=Stars)](https://github.com/Kybertop/WTFVault/stargazers)
+[![Last Commit](https://img.shields.io/github/last-commit/Kybertop/WTFVault?style=for-the-badge&color=8B5CF6&label=Last%20Updated)](https://github.com/Kybertop/WTFVault/commits/main)
+[![Top Language](https://img.shields.io/github/languages/top/Kybertop/WTFVault?style=for-the-badge&color=E45735)](https://github.com/Kybertop/WTFVault)
 
-- **Fast Chunked & Resumable Cloud Sync** — Packs snapshots into deterministic `.tar.zst` bundles split into 8 MiB chunks with SHA-256 verification, unchanged-snapshot fast-path, and automatic resume checkpoints.
-- **Pluggable Cloud Providers** — Native **MEGA** (20 GB free, email + password + optional 2FA stored in Windows Credential Manager), **Google Drive** (OAuth 2.0 PKCE), and **Local Folder** sync.
-- **Optional Client-Side E2EE** — `Argon2id` key derivation + `XChaCha20-Poly1305` encryption before upload.
-- **5 Non-Negotiable Safety Guards** — Empty Account Guard, WoW Process Lock Guard, Atomic Restore with 1-Click Rollback + Blizzard Server-Sync CVar Handoff, 3-Way Conflict Detection, and Rollback Retention.
-- **Granular Backup Scope & Main Account** — Choose what to back up (Addon Settings, AddOn Files, WoW Settings, Keybinds & Macros, Character Data) and pin a main account.
-- **Main Character Template & Character Management** — Search, sort, and group characters by realm; view ilvl, gold, class, faction, and inactivity; copy settings between characters or auto-apply a Main Character Template to new alts; safely delete stale/ghost character folders with automatic pre-delete rollback.
-- **Dedicated Installed AddOns View** — Search and filter Public vs Custom addons and inspect SavedVariables in the Lua AST tree.
-- **Lightweight System Tray Daemon** — Destroys WebView2 when closed to tray, keeping only the pure-Rust watcher running in the background.
-- **Auto-Installed Companion Addon (Retail Midnight 12.1.7)** — Automatically installs/updates `Interface\AddOns\WTFVault` (`## Interface: 120107`) on startup.
+![WoW Retail](https://img.shields.io/badge/WoW%20Retail-Midnight%2012.1.7-161920?style=flat-square&logoColor=white)
+![Platform](https://img.shields.io/badge/Platform-Windows%20x64-161920?style=flat-square)
+![Sync Mode](https://img.shields.io/badge/AddOns%20Sync-Hybrid%20%7C%20Full%20Mirror-161920?style=flat-square)
+![Stack](https://img.shields.io/badge/Built%20with-Tauri%20v2%20%C2%B7%20Rust%20%C2%B7%20Svelte%205-161920?style=flat-square)
 
-## Project Layout
+[Download Latest Release](https://github.com/Kybertop/WTFVault/releases/latest) · [Report Bug](https://github.com/Kybertop/WTFVault/issues)
 
-- `addon/WTFVault/` — Retail **Midnight 12.1.7** companion addon (account integrity header, character metadata including gold/ilvl/guild/zone, `C_AddOns` manifest, Edit Mode layouts, Talent loadouts, active profiles, `/wv setmain`).
-- `crates/wtfvault-core/` — Pure Rust sync engine (zero GUI dependencies): `wow/`, `lua_parser/`, `storage/`, `safety/`, `cloud/`.
-- `app/` — Tauri v2 desktop application (`src-tauri/`) + Svelte 5 dark-mode UI (`src/`).
+</div>
 
-## Quickstart (Windows Portable Release)
+---
 
-1. Download `WTFVault.exe` (or `WTFVault-v0.2.0-windows-x64-portable.zip`) from the [Releases](../../releases) page.
-2. Double-click `WTFVault.exe` — no installation required (requires Windows 10/11 with Microsoft Edge WebView2 Runtime).
-3. All configuration, rollbacks, and sync checkpoints are stored cleanly in `%LOCALAPPDATA%\kybertop\WTFVault`.
+## Features
 
-## Building from Source on Windows
+- **Fast Bundled & Resumable Sync** — Packs `WTF/` & `SavedVariables` into compressed 8 MB `.tar.zst` chunks with checkpoint resume, unchanged-snapshot skipping, live progress bar (`%`, `MB/s`, ETA), and optional end-to-end encryption (`Argon2id` + `XChaCha20-Poly1305`).
+- **Simple Cloud Storage** — Built-in **MEGA** (20 GB free, email + password), **Google Drive**, or **Local Folder** sync. Credentials stay in Windows Credential Manager.
+- **Hybrid AddOns Sync** — Tracks public addons via lightweight manifest while backing up custom/local addons and custom media in full (or toggle Full Mirror).
+- **Zero-Loss Safety Guards** — WoW Process Lock (`Wow.exe`), Empty/Shrunk Account Guard, atomic staging swap, and 1-click automatic **Rollbacks** before every restore or cleanup.
+- **Character Search & Ghost Cleanup** — Search hundreds of characters by name, realm, class, spec, guild, or zone, and safely remove stale/deleted character folders with automatic pre-delete rollback.
+- **Main Character Templates** — Clone per-character files, AceDB/ElvUI `profileKeys`, Edit Mode layouts, and talents to new alts.
+- **Companion WoW Addon (`v0.2.0`)** — Auto-installed and auto-updated for Retail Midnight (`## Interface: 120107`) to enrich character gold, ilvl, spec, faction, and addon metadata.
 
-### Prerequisites
-- Rust toolchain (`rustup`, MSRV 1.85+) + MSVC Build Tools (Visual Studio Build Tools with C++ workload)
-- Node.js 20+ and npm
+---
 
-### 1. Run Core Automated Tests
-```powershell
+## Install
+
+1. Go to [**Releases**](https://github.com/Kybertop/WTFVault/releases/latest).
+2. Download either:
+   - **`WTFVault.exe`** — single standalone executable, run directly from anywhere, **or**
+   - **`WTFVault-v0.2.0-windows-x64-portable.zip`** — extract and run `WTFVault.exe`.
+3. Requires **Windows 10 / 11 (x64)** with Microsoft Edge WebView2 Runtime (pre-installed on Windows 10/11).
+
+All config, rollbacks, and sync state are stored cleanly in `%LOCALAPPDATA%\WTFVault`.
+
+---
+
+## Quick Start
+
+1. **Launch `WTFVault.exe`** — your World of Warcraft installation is detected automatically and the companion addon is installed into `_retail_\Interface\AddOns\WTFVault`.
+2. **Connect Cloud** — sign in with **MEGA** (recommended), **Google Drive**, or pick a **Local Folder**.
+3. **Choose Main Account & Scope** — pick your main account and sync scope (`WTF + Hybrid AddOns`, `WTF Only`, or `Full Mirror`).
+4. **Backup / Restore** — click **Backup Now** on PC #1, then open `WTFVault.exe` on PC #2, sign into the same cloud, and click **Restore**.
+5. *(Optional)* In WoW, run `/wv setmain` on your main character to auto-apply your profile template to new characters.
+
+---
+
+## Build from Source
+
+Requires **Rust**, **Node.js 20+**, and **Visual Studio Build Tools 2022** (Windows).
+
+```bash
+# Run Rust tests
 cargo test --workspace
+
+# Build frontend
+cd app && npm install && npm run build
+
+# Build standalone Windows executable (embeds UI + companion addon)
+cd src-tauri && cargo build --release --features custom-protocol
 ```
 
-### 2. Build Frontend
-```powershell
-cd app
-npm install
-npm run build
-```
-
-### 3. Build Standalone Release Binary (Embedded UI)
-```powershell
-cd app/src-tauri
-cargo build --release --features custom-protocol
-```
-The standalone executable is output to `app/src-tauri/target/release/wtfvault-app.exe`.
+Output binary: `app/src-tauri/target/release/wtfvault-app.exe`
