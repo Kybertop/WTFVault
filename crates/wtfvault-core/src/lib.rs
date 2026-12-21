@@ -8,7 +8,7 @@ pub mod updater;
 pub mod wow;
 
 use crate::cloud::CloudProvider;
-use crate::config::{AccountSyncState, AppConfig};
+use crate::config::{AccountSyncState, AppConfig, PortableVaultSettings};
 use crate::error::{Result, VaultError};
 use crate::safety::conflict::{compute_sync_diff, SyncDiff, SyncState};
 use crate::safety::guards::{evaluate_empty_account_guard, ProcessChecker};
@@ -528,4 +528,27 @@ pub async fn restore_account_from_cloud_with_progress(
         },
     );
     Ok(receipt)
+}
+
+pub const PORTABLE_SETTINGS_PATH: &str = "settings.json";
+
+pub async fn push_portable_settings(
+    provider: &dyn CloudProvider,
+    config: &AppConfig,
+) -> Result<()> {
+    let portable = config.to_portable_settings();
+    let bytes = serde_json::to_vec_pretty(&portable)?;
+    provider.put_manifest(PORTABLE_SETTINGS_PATH, &bytes).await
+}
+
+pub async fn pull_portable_settings(
+    provider: &dyn CloudProvider,
+    config: &mut AppConfig,
+) -> Result<bool> {
+    let bytes = match provider.get_manifest(PORTABLE_SETTINGS_PATH).await {
+        Ok(b) => b,
+        Err(_) => return Ok(false),
+    };
+    let remote: PortableVaultSettings = serde_json::from_slice(&bytes)?;
+    Ok(config.apply_portable_settings(&remote))
 }

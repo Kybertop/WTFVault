@@ -188,24 +188,49 @@ pub fn start_background_daemon(app: AppHandle, state: Arc<AppState>) {
             .enable_all()
             .build();
         let Ok(rt) = rt else { return };
-        let wow_root = rt.block_on(async { state_watch.config.lock().await.wow_root.clone() });
-        let Some(root) = wow_root else { return };
-        let retail_wtf = root.join("_retail_").join("WTF");
-        if !retail_wtf.is_dir() {
-            return;
-        }
+
+        // Wait until wow_root is configured (handles fresh installs where user picks path in wizard)
+        let watch_target = loop {
+            let wow_root = rt.block_on(async { state_watch.config.lock().await.wow_root.clone() });
+            if let Some(root) = wow_root {
+                let acc_dir = root.join("_retail_").join("WTF").join("Account");
+                if acc_dir.is_dir() {
+                    break acc_dir;
+                }
+                let wtf_dir = root.join("_retail_").join("WTF");
+                if wtf_dir.is_dir() {
+                    break wtf_dir;
+                }
+            }
+            std::thread::sleep(Duration::from_secs(5));
+        };
+
         let app_emit = app_watch.clone();
         if let Ok(mut debouncer) = new_debouncer(
-            Duration::from_secs(5),
+            Duration::from_millis(1500),
             move |res: notify_debouncer_mini::DebounceEventResult| {
-                if res.is_ok() {
-                    let _ = app_emit.emit("wtf-files-changed", ());
+                if let Ok(events) = res {
+                    let relevant = events.iter().any(|ev| {
+                        let name = ev
+                            .path
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("")
+                            .to_ascii_lowercase();
+                        if name.ends_with(".bak") || name.ends_with(".tmp") || name == "cache.md5" {
+                            return false;
+                        }
+                        name.ends_with(".lua") || ev.path.is_dir() || name.is_empty()
+                    });
+                    if relevant {
+                        let _ = app_emit.emit("wtf-files-changed", ());
+                    }
                 }
             },
         ) {
             let _ = debouncer
                 .watcher()
-                .watch(&retail_wtf, RecursiveMode::Recursive);
+                .watch(&watch_target, RecursiveMode::Recursive);
             loop {
                 std::thread::sleep(Duration::from_secs(60));
             }

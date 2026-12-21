@@ -28,6 +28,7 @@
     updateSettings,
     checkForUpdate,
     installUpdateAndRelaunch,
+    syncCloudSettings,
   } from "./lib/api";
   import Titlebar from "./components/Titlebar.svelte";
   import Sidebar, { type NavView } from "./components/Sidebar.svelte";
@@ -54,6 +55,8 @@
   let initialTreeRelPath = $state<string | null>(null);
   let activeDiff = $state<SyncDiff | null>(null);
   let busy = $state(false);
+  let refreshing = $state(false);
+  let startupSettingsPulled = false;
   let banner = $state<{ tone: "emerald" | "crimson"; text: string } | null>(null);
   let showWizard = $state(false);
   let syncProgress = $state<SyncProgress | null>(null);
@@ -134,6 +137,14 @@
     if (!bs.config.onboarding_completed) {
       showWizard = true;
     }
+    if (!startupSettingsPulled && bs.cloud_auth.connected && isTauriRuntime()) {
+      startupSettingsPulled = true;
+      syncCloudSettings()
+        .then((merged) => {
+          if (merged) refreshAll();
+        })
+        .catch(() => {});
+    }
     if (!startupUpdateChecked && isTauriRuntime()) {
       startupUpdateChecked = true;
       checkForUpdate()
@@ -159,6 +170,19 @@
     const sel = accs.find((a) => a.flavor + "::" + a.account_id === selectedKey);
     if (sel) {
       addonsScan = await scanFlavorAddons(sel.flavor).catch(() => null);
+    }
+  }
+
+  async function handleManualRefresh() {
+    if (refreshing) return;
+    refreshing = true;
+    try {
+      if (bootstrap?.cloud_auth.connected && isTauriRuntime()) {
+        await syncCloudSettings().catch(() => false);
+      }
+      await refreshAll();
+    } finally {
+      refreshing = false;
     }
   }
 
@@ -359,6 +383,8 @@
       cloudConnected={bootstrap.cloud_auth.connected}
       syncStatusLabel={headerStatus.label}
       syncStatusTone={headerStatus.tone}
+      {refreshing}
+      onRefresh={handleManualRefresh}
       onOpenChangelog={() => (activeView = "changelog")}
     />
 
@@ -446,7 +472,7 @@
               syncState={selectedKey ? (bootstrap.config.account_sync_states[selectedKey] ?? null) : null}
               mainCharTemplate={selectedKey ? (bootstrap.config.main_character_per_account[selectedKey] ?? null) : null}
               onToggleMainAccount={() => handleSetMainAccount(selectedKey === bootstrap?.config.main_account_key ? null : selectedKey)}
-              onRefresh={refreshAll}
+              onRefresh={handleManualRefresh}
               onBackupNow={() => handleBackupNow(false)}
               onOpenCompare={handleOpenCompare}
               onOpenTreeFile={(rel) => {

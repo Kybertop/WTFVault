@@ -29,11 +29,11 @@ use wtfvault_core::wow::discovery::{
     DetectedWowInstallation, FlavorInfo,
 };
 use wtfvault_core::{
-    backup_account_with_progress, compare_account_with_cloud, restore_account_from_cloud_with_progress,
-    BackupResult,
+    backup_account_with_progress, compare_account_with_cloud, pull_portable_settings,
+    push_portable_settings, restore_account_from_cloud_with_progress, BackupResult,
 };
 
-pub const EMBEDDED_ADDON_VERSION: &str = "0.2.1";
+pub const EMBEDDED_ADDON_VERSION: &str = "0.2.2";
 
 pub const ADDON_FILES: &[(&str, &str)] = &[
     ("WTFVault.toc", include_str!("../../../addon/WTFVault/WTFVault.toc")),
@@ -153,12 +153,6 @@ pub async fn get_app_state(state: State<'_, Arc<AppState>>) -> Result<AppBootstr
             let _ = ensure_companion_addon_for_root(root);
         }
     }
-
-    if cfg.auto_install_addon {
-        if let Some(root) = cfg.wow_root.as_deref() {
-            let _ = ensure_companion_addon_for_root(root);
-        }
-    }
     let flavors = cfg
         .wow_root
         .as_deref()
@@ -238,6 +232,7 @@ pub async fn mega_login(
         .map_err(map_err)?;
     let mut cfg = state.config.lock().await.clone();
     cfg.active_cloud_provider = CloudProviderKind::Mega;
+    let _ = pull_portable_settings(&state.mega_provider, &mut cfg).await;
     state.save_config(cfg).await;
     Ok(auth)
 }
@@ -340,7 +335,9 @@ pub async fn update_settings(
     if let Some(v) = patch.google_drive {
         cfg.google_drive = v;
     }
+    cfg.settings_updated_utc = Some(chrono::Utc::now());
     state.save_config(cfg.clone()).await;
+    spawn_push_portable_settings(state.inner().clone(), cfg.clone());
     Ok(cfg)
 }
 
@@ -369,7 +366,9 @@ pub async fn rename_account(
 ) -> Result<AppConfig, String> {
     let mut cfg = state.config.lock().await.clone();
     cfg.set_nickname(&flavor, &account_id, nickname);
+    cfg.settings_updated_utc = Some(chrono::Utc::now());
     state.save_config(cfg.clone()).await;
+    spawn_push_portable_settings(state.inner().clone(), cfg.clone());
     Ok(cfg)
 }
 
@@ -711,7 +710,9 @@ pub async fn set_main_account(
 ) -> Result<AppConfig, String> {
     let mut cfg = state.config.lock().await.clone();
     cfg.main_account_key = key.filter(|k| !k.trim().is_empty());
+    cfg.settings_updated_utc = Some(chrono::Utc::now());
     state.save_config(cfg.clone()).await;
+    spawn_push_portable_settings(state.inner().clone(), cfg.clone());
     Ok(cfg)
 }
 
@@ -752,7 +753,9 @@ pub async fn set_main_character_template(
             }
         }
     }
+    cfg.settings_updated_utc = Some(chrono::Utc::now());
     state.save_config(cfg.clone()).await;
+    spawn_push_portable_settings(state.inner().clone(), cfg.clone());
     Ok(cfg)
 }
 
@@ -813,7 +816,7 @@ pub async fn delete_ghost_characters_cmd(
         .clone()
         .ok_or_else(|| "WoW installation path is not configured".to_string())?;
     let pairs: Vec<(String, String)> = targets.into_iter().map(|t| (t.realm, t.name)).collect();
-    delete_ghost_characters(
+    let res = delete_ghost_characters(
         &wow_root,
         &flavor,
         &account_id,
@@ -821,7 +824,20 @@ pub async fn delete_ghost_characters_cmd(
         &data_dir.join("rollbacks"),
         &SysinfoProcessChecker,
     )
-    .map_err(map_err)
+    .map_err(map_err)?;
+    let mut cfg_mut = state.config.lock().await.clone();
+    let acc_key = AppConfig::account_key(&flavor, &account_id);
+    if let Some(applied) = cfg_mut.applied_template_characters.get_mut(&acc_key) {
+        applied.retain(|entry| {
+            !pairs.iter().any(|(r, c)| {
+                entry.eq_ignore_ascii_case(&format!("{r}::{c}"))
+                    || entry.eq_ignore_ascii_case(&format!("{c} - {r}"))
+                    || entry.eq_ignore_ascii_case(&format!("{r}-{c}"))
+            })
+        });
+        state.save_config(cfg_mut).await;
+    }
+    Ok(res)
 }
 
 
@@ -916,4 +932,33 @@ pub async fn get_changelog() -> Result<Vec<ChangelogRelease>, String> {
     fetch_changelog(env!("CARGO_PKG_VERSION"))
         .await
         .map_err(map_err)
+}
+
+
+fn spawn_push_portable_settings(state: Arc<AppState>, cfg: AppConfig) {
+    tauri::async_runtime::spawn(async move {
+        if let Ok(provider) = state.resolve_provider(&cfg) {
+            if matches!(provider.auth_status().await, Ok(s) if s.connected) {
+                let _ = push_portable_settings(provider.as_ref(), &cfg).await;
+            }
+        }
+    });
+}
+
+#[tauri::command]
+pub async fn sync_cloud_settings(state: State<'_, Arc<AppState>>) -> Result<bool, String> {
+    let mut cfg = state.config.lock().await.clone();
+    let Ok(provider) = state.resolve_provider(&cfg) else {
+        return Ok(false);
+    };
+    if !matches!(provider.auth_status().await, Ok(s) if s.connected) {
+        return Ok(false);
+    }
+    let merged = pull_portable_settings(provider.as_ref(), &mut cfg)
+        .await
+        .map_err(map_err)?;
+    if merged {
+        state.save_config(cfg).await;
+    }
+    Ok(merged)
 }

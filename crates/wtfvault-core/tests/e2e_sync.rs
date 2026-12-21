@@ -527,3 +527,73 @@ async fn force_restore_while_wow_running_succeeds_with_rollback() {
     assert!(!receipt.restored_files.is_empty());
     assert!(receipt.backup_dir.join("receipt.json").is_file());
 }
+
+
+#[tokio::test]
+async fn portable_settings_sync_roundtrip_and_preserves_local_machine_paths() {
+    let dir = tempdir().unwrap();
+    let cloud_dir = dir.path().join("cloud");
+    let provider = LocalDirProvider::new(&cloud_dir).unwrap();
+
+    let mut pc1 = AppConfig::default();
+    pc1.machine_id = "pc1-id".into();
+    pc1.machine_name = "KAYLE-PC".into();
+    pc1.wow_root = Some(std::path::PathBuf::from("D:\\Games\\World of Warcraft"));
+    pc1.main_account_key = Some("_retail_::467161687#1".into());
+    pc1.addons_sync_mode = AddOnsSyncMode::FullMirror;
+    pc1.auto_sync_require_confirmation = true;
+    pc1.set_nickname("_retail_", "467161687#1", "Main Account".into());
+    pc1.main_character_per_account.insert(
+        "_retail_::467161687#1".into(),
+        wtfvault_core::config::MainCharacterRef {
+            realm: "Tarren Mill".into(),
+            character_name: "Yoyoyu".into(),
+            auto_apply_to_new_chars: true,
+        },
+    );
+    pc1.settings_updated_utc = Some(chrono::Utc::now());
+
+    wtfvault_core::push_portable_settings(&provider, &pc1)
+        .await
+        .unwrap();
+
+    let mut pc2 = AppConfig::default();
+    pc2.machine_id = "pc2-id".into();
+    pc2.machine_name = "LAPTOP-KAYLE".into();
+    pc2.wow_root = Some(std::path::PathBuf::from("C:\\Program Files (x86)\\World of Warcraft"));
+    pc2.local_vault_dir = Some(std::path::PathBuf::from("C:\\LocalVault"));
+
+    let merged = wtfvault_core::pull_portable_settings(&provider, &mut pc2)
+        .await
+        .unwrap();
+    assert!(merged);
+
+    // Portable settings synced cleanly
+    assert_eq!(pc2.main_account_key.as_deref(), Some("_retail_::467161687#1"));
+    assert_eq!(pc2.addons_sync_mode, AddOnsSyncMode::FullMirror);
+    assert_eq!(pc2.nickname_for("_retail_", "467161687#1"), Some("Main Account"));
+    assert_eq!(
+        pc2.main_character_per_account
+            .get("_retail_::467161687#1")
+            .map(|m| m.character_name.as_str()),
+        Some("Yoyoyu")
+    );
+
+    // Machine-local fields strictly preserved
+    assert_eq!(pc2.machine_id, "pc2-id");
+    assert_eq!(pc2.machine_name, "LAPTOP-KAYLE");
+    assert_eq!(
+        pc2.wow_root,
+        Some(std::path::PathBuf::from("C:\\Program Files (x86)\\World of Warcraft"))
+    );
+    assert_eq!(
+        pc2.local_vault_dir,
+        Some(std::path::PathBuf::from("C:\\LocalVault"))
+    );
+
+    // Second pull with same timestamp is a no-op
+    let merged_again = wtfvault_core::pull_portable_settings(&provider, &mut pc2)
+        .await
+        .unwrap();
+    assert!(!merged_again);
+}

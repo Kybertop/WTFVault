@@ -42,7 +42,7 @@
   } = $props();
 
   type CharSortKey = "realm" | "name" | "level" | "ilvl" | "gold" | "class" | "faction" | "inactive";
-  type GhostMode = "all" | "active" | "stale";
+  type GhostMode = "all" | "active" | "stale" | "unseen";
 
   let charQuery = $state("");
   let sortBy = $state<CharSortKey>("realm");
@@ -68,9 +68,13 @@
     return c.realm + "::" + c.name;
   }
 
+  function isUnseenChar(c: CharacterSummary): boolean {
+    return !c.seen_by_addon && !c.class_file;
+  }
+
   function isStaleChar(c: CharacterSummary): boolean {
     if (c.seen_by_addon) return false;
-    return (c.days_inactive ?? 9999) >= staleThresholdDays;
+    return isUnseenChar(c) || (c.days_inactive ?? 9999) >= staleThresholdDays;
   }
 
   function sortChars(list: CharacterSummary[]): CharacterSummary[] {
@@ -93,6 +97,7 @@
             if (realmFilter !== "all" && c.realm !== realmFilter) return false;
             if (ghostMode === "active" && !c.seen_by_addon && (c.days_inactive ?? 9999) >= staleThresholdDays) return false;
             if (ghostMode === "stale" && !isStaleChar(c)) return false;
+            if (ghostMode === "unseen" && !isUnseenChar(c)) return false;
             if (charQuery.trim()) {
               const q = charQuery.trim().toLowerCase();
               const hay = [c.name, c.realm, c.class_file ?? "", c.spec_name ?? "", c.guild_name ?? "", c.zone_name ?? ""]

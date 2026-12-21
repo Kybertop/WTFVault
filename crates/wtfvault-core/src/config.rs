@@ -150,6 +150,8 @@ pub struct AppConfig {
     pub e2ee_enabled: bool,
     pub rollback_retention: usize,
     pub account_nicknames: BTreeMap<String, String>,
+    #[serde(default)]
+    pub settings_updated_utc: Option<DateTime<Utc>>,
     pub base_manifest_hashes: BTreeMap<String, String>,
     pub google_drive: GoogleDriveSettings,
 }
@@ -183,6 +185,7 @@ impl Default for AppConfig {
             e2ee_enabled: false,
             rollback_retention: 5,
             account_nicknames: BTreeMap::new(),
+            settings_updated_utc: None,
             base_manifest_hashes: BTreeMap::new(),
             google_drive: GoogleDriveSettings::default(),
         }
@@ -240,6 +243,83 @@ pub fn default_data_dir() -> PathBuf {
         proj.data_local_dir().to_path_buf()
     } else {
         std::env::temp_dir().join("WTFVault")
+    }
+}
+
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PortableVaultSettings {
+    pub schema_version: u32,
+    pub updated_utc: DateTime<Utc>,
+    pub updated_by_machine: String,
+    pub main_account_key: Option<String>,
+    #[serde(default)]
+    pub main_character_per_account: BTreeMap<String, MainCharacterRef>,
+    #[serde(default)]
+    pub backup_scope: BackupScope,
+    #[serde(default)]
+    pub addons_sync_mode: AddOnsSyncMode,
+    #[serde(default)]
+    pub default_config_restore_mode: ConfigWtfRestoreMode,
+    #[serde(default = "default_true")]
+    pub auto_sync_enabled: bool,
+    #[serde(default = "default_true")]
+    pub auto_sync_require_confirmation: bool,
+    #[serde(default)]
+    pub sync_interval_minutes: u64,
+    #[serde(default = "default_true")]
+    pub auto_update_enabled: bool,
+    #[serde(default)]
+    pub rollback_retention: usize,
+    #[serde(default)]
+    pub account_nicknames: BTreeMap<String, String>,
+}
+
+impl AppConfig {
+    pub fn to_portable_settings(&self) -> PortableVaultSettings {
+        PortableVaultSettings {
+            schema_version: 1,
+            updated_utc: self.settings_updated_utc.unwrap_or_else(Utc::now),
+            updated_by_machine: self.machine_name.clone(),
+            main_account_key: self.main_account_key.clone(),
+            main_character_per_account: self.main_character_per_account.clone(),
+            backup_scope: self.backup_scope.clone(),
+            addons_sync_mode: self.addons_sync_mode,
+            default_config_restore_mode: self.default_config_restore_mode,
+            auto_sync_enabled: self.auto_sync_enabled,
+            auto_sync_require_confirmation: self.auto_sync_require_confirmation,
+            sync_interval_minutes: self.sync_interval_minutes,
+            auto_update_enabled: self.auto_update_enabled,
+            rollback_retention: self.rollback_retention,
+            account_nicknames: self.account_nicknames.clone(),
+        }
+    }
+
+    /// Merges remote portable settings if remote.updated_utc is newer than local settings_updated_utc.
+    /// Never touches machine-local paths (wow_root, machine_id, machine_name, local_vault_dir, credentials).
+    pub fn apply_portable_settings(&mut self, remote: &PortableVaultSettings) -> bool {
+        if let Some(local_ts) = self.settings_updated_utc {
+            if remote.updated_utc <= local_ts {
+                return false;
+            }
+        }
+        self.main_account_key = remote.main_account_key.clone();
+        self.main_character_per_account = remote.main_character_per_account.clone();
+        self.backup_scope = remote.backup_scope.clone();
+        self.addons_sync_mode = remote.addons_sync_mode;
+        self.default_config_restore_mode = remote.default_config_restore_mode;
+        self.auto_sync_enabled = remote.auto_sync_enabled;
+        self.auto_sync_require_confirmation = remote.auto_sync_require_confirmation;
+        if remote.sync_interval_minutes >= 5 {
+            self.sync_interval_minutes = remote.sync_interval_minutes;
+        }
+        self.auto_update_enabled = remote.auto_update_enabled;
+        if remote.rollback_retention > 0 {
+            self.rollback_retention = remote.rollback_retention;
+        }
+        self.account_nicknames = remote.account_nicknames.clone();
+        self.settings_updated_utc = Some(remote.updated_utc);
+        true
     }
 }
 

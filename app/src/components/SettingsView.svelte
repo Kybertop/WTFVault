@@ -271,7 +271,14 @@
 
   <!-- Active Cloud Provider Switcher -->
   <div class="vault-card rounded-lg p-4 flex items-center justify-between gap-3">
-    <div class="text-[12.5px] text-[#8E95A5]">Active Sync Destination</div>
+    <div class="flex items-center gap-2">
+      <span class="text-[12.5px] text-[#8E95A5]">Active Sync Destination</span>
+      {#if bootstrap.cloud_auth.connected && bootstrap.config.settings_updated_utc}
+        <span class="px-2 py-0.5 rounded bg-[#34C77B]/10 border border-[#34C77B]/25 text-[10.5px] text-[#34C77B]">
+          Cloud Settings Synced
+        </span>
+      {/if}
+    </div>
     <div class="flex items-center gap-1.5">
       <button
         onclick={() => selectProvider("mega")}

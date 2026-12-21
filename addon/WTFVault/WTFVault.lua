@@ -1,6 +1,6 @@
 local ADDON_NAME, ns = ...
 
-local ADDON_VERSION = "0.2.1"
+local ADDON_VERSION = "0.2.2"
 local SCHEMA_VERSION = 2
 
 local SYNC_CVARS = {
@@ -205,6 +205,8 @@ eventFrame:RegisterEvent("PLAYER_LOGOUT")
 eventFrame:RegisterEvent("PLAYER_MONEY")
 eventFrame:RegisterEvent("PLAYER_EQUIPMENT_CHANGED")
 eventFrame:RegisterEvent("PLAYER_LEVEL_UP")
+eventFrame:RegisterEvent("PLAYER_AVG_ITEM_LEVEL_UPDATE")
+eventFrame:RegisterEvent("ZONE_CHANGED_NEW_AREA")
 eventFrame:RegisterEvent("TRAIT_CONFIG_LIST_UPDATED")
 eventFrame:RegisterEvent("ACTIVE_PLAYER_SPECIALIZATION_CHANGED")
 eventFrame:RegisterEvent("EDIT_MODE_LAYOUTS_UPDATED")
@@ -230,7 +232,7 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1)
                 ns:CaptureSnapshot("world")
             end)
         end
-    elseif event == "PLAYER_MONEY" or event == "PLAYER_EQUIPMENT_CHANGED" or event == "PLAYER_LEVEL_UP" then
+    elseif event == "PLAYER_MONEY" or event == "PLAYER_EQUIPMENT_CHANGED" or event == "PLAYER_LEVEL_UP" or event == "PLAYER_AVG_ITEM_LEVEL_UPDATE" or event == "ZONE_CHANGED_NEW_AREA" then
         QueueLightMetadataRefresh()
     elseif event == "TRAIT_CONFIG_LIST_UPDATED" or event == "ACTIVE_PLAYER_SPECIALIZATION_CHANGED" then
         if WTFVaultDB and WTFVaultDB.settings and WTFVaultDB.settings.autoCapture then

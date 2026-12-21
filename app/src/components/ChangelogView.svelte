@@ -3,9 +3,22 @@
   import type { ChangelogRelease } from "../lib/types";
   import { getChangelog, openExternalUrl } from "../lib/api";
 
-  const CURRENT_VERSION = "0.3.2";
+  const CURRENT_VERSION = "0.3.3";
 
   const OFFLINE_FALLBACK: ChangelogRelease[] = [
+    {
+      tag_name: "v0.3.3",
+      version: "0.3.3",
+      name: "WTFVault v0.3.3",
+      published_at: "2026-12-21T09:10:00Z",
+      html_url: "https://github.com/Kybertop/WTFVault/releases/tag/v0.3.3",
+      body: [
+        "- Added live auto-refresh (1.5s debounced watcher on WTF/Account) plus a manual Refresh button in the Titlebar and Account Overview.",
+        "- Added Cloud-Synced Portable App Settings (settings.json on MEGA/Google Drive/Local) syncing Main Account, Main Character Templates, Backup Scope, AddOns mode, and Nicknames across PCs while preserving local WoW paths.",
+        "- Added Unseen (Likely Deleted) character filter and automatic Main Character Template re-apply if a removed character is ever logged into again.",
+        "- Updated Companion Addon to v0.2.2 with live ilvl and zone refresh events.",
+      ].join("\n"),
+    },
     {
       tag_name: "v0.3.2",
       version: "0.3.2",

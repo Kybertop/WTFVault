@@ -367,3 +367,8 @@ export async function getChangelog(): Promise<ChangelogRelease[]> {
   if (!isTauriRuntime()) return [];
   return invoke<ChangelogRelease[]>("get_changelog");
 }
+
+export async function syncCloudSettings(): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  return invoke<boolean>("sync_cloud_settings");
+}

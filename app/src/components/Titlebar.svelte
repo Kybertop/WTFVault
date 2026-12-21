@@ -7,12 +7,16 @@
     syncStatusLabel = "Ready",
     syncStatusTone = "emerald",
     cloudConnected = false,
+    refreshing = false,
+    onRefresh,
     onOpenChangelog,
   }: {
     runningWow: string | null;
     syncStatusLabel: string;
     syncStatusTone: "emerald" | "blue" | "amber" | "crimson" | "muted";
     cloudConnected: boolean;
+    refreshing?: boolean;
+    onRefresh?: () => void;
     onOpenChangelog?: () => void;
   } = $props();
 
@@ -65,7 +69,7 @@
       onclick={() => onOpenChangelog?.()}
       title="View Changelog"
       class="px-1.5 py-0.5 rounded text-[11px] font-mono-code text-[#8E95A5] hover:text-[#EDEFF5] hover:bg-[#1D212B] transition-colors"
-    >v0.3.2</button>
+    >v0.3.3</button>
   </div>
 
   <div data-tauri-drag-region class="flex items-center gap-2">
@@ -74,6 +78,21 @@
         <span class="w-1.5 h-1.5 rounded-full bg-[#E5A93B]"></span>
         <span>WoW Running ({runningWow}) - Restore Locked</span>
       </div>
+    {/if}
+
+    {#if onRefresh}
+      <button
+        onclick={onRefresh}
+        disabled={refreshing}
+        title="Refresh local WoW data & sync cloud settings"
+        class="flex items-center gap-1.5 px-2 py-1 rounded-md bg-[#161920] hover:bg-[#1D212B] border border-white/[0.06] text-[11px] text-[#8E95A5] hover:text-[#EDEFF5] transition-colors disabled:opacity-50"
+      >
+        <svg class="w-3 h-3 {refreshing ? 'animate-spin text-[#5B8DEF]' : ''}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75">
+          <path d="M21 12a9 9 0 1 1-2.64-6.36L21 8" />
+          <path d="M21 3v5h-5" />
+        </svg>
+        <span>{refreshing ? "Refreshing..." : "Refresh"}</span>
+      </button>
     {/if}
 
     <div class="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#161920] border border-white/[0.06] text-[11px] {textClass}">

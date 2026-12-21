@@ -84,6 +84,7 @@ export interface AppConfig {
   e2ee_enabled: boolean;
   rollback_retention: number;
   account_nicknames: Record<string, string>;
+  settings_updated_utc?: string | null;
   base_manifest_hashes: Record<string, string>;
   google_drive: GoogleDriveSettings;
 }
