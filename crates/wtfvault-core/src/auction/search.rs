@@ -1,9 +1,57 @@
 use crate::auction::types::{
     AuctionCatalog, AuctionSearchQuery, AuctionSearchResponse, CatalogItem, ItemAuctionSummary,
-    ItemMarketEntry, RegionMarketIndex,
+    ItemMarketEntry, RegionMarketIndex, MOUNT_CATEGORY_ID,
 };
 use std::collections::HashSet;
 use std::time::Instant;
+
+/// Synthesizes a fallback `CatalogItem` for any live AH snapshot key not yet in Wago DB2,
+/// ensuring active Blizzard Auction House listings are NEVER silently dropped.
+pub fn synthesize_market_fallback_item(key: &str, entry: &ItemMarketEntry) -> CatalogItem {
+    if let Some(species_str) = key.strip_prefix("pet:") {
+        let species_id = species_str.parse::<u32>().unwrap_or(0);
+        let name = format!("Battle Pet #{species_id}");
+        return CatalogItem {
+            key: key.to_string(),
+            item_id: 82800,
+            pet_species_id: Some(species_id),
+            name_lower: name.to_lowercase(),
+            name,
+            class_id: 17,
+            subclass_id: 0,
+            inventory_type: 0,
+            quality: 3,
+            ilvl: 25,
+            req_level: 0,
+            expansion: 0,
+            crafting_quality: 0,
+            icon: None,
+            is_commodity: false,
+        };
+    }
+    let item_id = key
+        .strip_prefix("item:")
+        .and_then(|s| s.parse::<u32>().ok())
+        .unwrap_or(0);
+    let name = format!("Item #{item_id}");
+    CatalogItem {
+        key: key.to_string(),
+        item_id,
+        pet_species_id: None,
+        name_lower: name.to_lowercase(),
+        name,
+        class_id: if entry.is_commodity { 7 } else { 15 },
+        subclass_id: 0,
+        inventory_type: 0,
+        quality: 1,
+        ilvl: 0,
+        req_level: 0,
+        expansion: 0,
+        crafting_quality: 0,
+        icon: None,
+        is_commodity: entry.is_commodity,
+    }
+}
 
 pub fn build_item_summary(
     item: &CatalogItem,
@@ -106,7 +154,11 @@ pub fn search_catalog(
             continue;
         }
         if let Some(cat_id) = query.category_id {
-            if item.class_id != cat_id {
+            if cat_id == MOUNT_CATEGORY_ID {
+                if !(item.class_id == 15 && item.subclass_id == 5) {
+                    continue;
+                }
+            } else if item.class_id != cat_id {
                 continue;
             }
         }
@@ -153,6 +205,62 @@ pub fn search_catalog(
         }
 
         matched.push(build_item_summary(item, m_entry, favorites));
+    }
+
+    // CRITICAL INVARIANT: Include any live AH snapshot item absent from the catalog
+    // so newly hotfixed or edge-case items are NEVER silently dropped.
+    if let Some(mkt) = market {
+        for (key, m_entry) in &mkt.items {
+            if catalog.by_key.contains_key(key) {
+                continue;
+            }
+            if query.favorites_only && !favorites.contains(key) {
+                continue;
+            }
+            let synth = synthesize_market_fallback_item(key, m_entry);
+            if let Some(cat_id) = query.category_id {
+                if cat_id == MOUNT_CATEGORY_ID {
+                    continue;
+                }
+                if synth.class_id != cat_id {
+                    continue;
+                }
+            }
+            if let Some(sub_id) = query.subclass_id {
+                if synth.subclass_id != sub_id {
+                    continue;
+                }
+            }
+            if let Some(min_q) = query.min_quality {
+                if synth.quality < min_q {
+                    continue;
+                }
+            }
+            if let Some(max_q) = query.max_quality {
+                if synth.quality > max_q {
+                    continue;
+                }
+            }
+            if !q_terms.is_empty() {
+                let id_match = q_numeric_id
+                    .map(|id| synth.item_id == id || synth.pet_species_id == Some(id))
+                    .unwrap_or(false);
+                if !id_match && !q_terms.iter().all(|t| synth.name_lower.contains(t)) {
+                    continue;
+                }
+            }
+            if let Some(min_c) = min_copper {
+                if m_entry.min_buyout < min_c {
+                    continue;
+                }
+            }
+            if let Some(max_c) = max_copper {
+                if m_entry.min_buyout > max_c {
+                    continue;
+                }
+            }
+            matched.push(build_item_summary(&synth, Some(m_entry), favorites));
+        }
     }
 
     match query.sort_by.as_str() {
@@ -334,5 +442,104 @@ mod tests {
         assert_eq!(resp.items[0].cheapest_realm.as_deref(), Some("Tarren Mill"));
         assert_eq!(resp.items[0].priciest_realm.as_deref(), Some("Silvermoon"));
         assert_eq!(resp.items[0].spread_copper, 330_000_000);
+    }
+
+    #[test]
+    fn dedicated_mounts_category_and_live_market_fallback_never_drop_items() {
+        let cat = sample_catalog();
+        let mut items = HashMap::new();
+        items.insert(
+            "item:65891".into(),
+            ItemMarketEntry {
+                is_commodity: false,
+                min_buyout: 329_980_000,
+                max_realm_min_buyout: 550_000_000,
+                median_buyout: 410_000_000,
+                total_quantity: 518,
+                realm_count: 92,
+                cheapest_realm_id: 1618,
+                cheapest_realm_name: "Das Konsortium (+7)".into(),
+                priciest_realm_id: 3391,
+                priciest_realm_name: "Silvermoon".into(),
+                realms: vec![],
+                commodity_tiers: vec![],
+            },
+        );
+        // Brand-new hotfix item present in live AH snapshot but NOT in catalog
+        items.insert(
+            "item:299999".into(),
+            ItemMarketEntry {
+                is_commodity: false,
+                min_buyout: 150_000_000,
+                max_realm_min_buyout: 200_000_000,
+                median_buyout: 175_000_000,
+                total_quantity: 3,
+                realm_count: 2,
+                cheapest_realm_id: 1084,
+                cheapest_realm_name: "Tarren Mill".into(),
+                priciest_realm_id: 1329,
+                priciest_realm_name: "Ravencrest".into(),
+                realms: vec![],
+                commodity_tiers: vec![],
+            },
+        );
+        let market = RegionMarketIndex {
+            region: AuctionRegion::Eu,
+            snapshot_unix: 2000,
+            commodities_last_modified: None,
+            realm_last_modified: HashMap::new(),
+            synced_realm_count: 93,
+            items,
+        };
+        let favs = HashSet::new();
+
+        // 1. Dedicated Mounts category (MOUNT_CATEGORY_ID = 105) finds Vial of the Sands
+        let mount_res = search_catalog(
+            &cat,
+            Some(&market),
+            &favs,
+            &AuctionSearchQuery {
+                region: AuctionRegion::Eu,
+                query: String::new(),
+                category_id: Some(MOUNT_CATEGORY_ID),
+                subclass_id: None,
+                min_quality: None,
+                max_quality: None,
+                min_price_gold: None,
+                max_price_gold: None,
+                only_in_stock: true,
+                favorites_only: false,
+                sort_by: "price_asc".into(),
+                page: 1,
+                page_size: 50,
+            },
+        );
+        assert_eq!(mount_res.total_matched, 1);
+        assert_eq!(mount_res.items[0].key, "item:65891");
+        assert_eq!(mount_res.items[0].cheapest_realm.as_deref(), Some("Das Konsortium (+7)"));
+
+        // 2. All Categories + only_in_stock includes the uncataloged hotfix item:299999
+        let all_res = search_catalog(
+            &cat,
+            Some(&market),
+            &favs,
+            &AuctionSearchQuery {
+                region: AuctionRegion::Eu,
+                query: String::new(),
+                category_id: None,
+                subclass_id: None,
+                min_quality: None,
+                max_quality: None,
+                min_price_gold: None,
+                max_price_gold: None,
+                only_in_stock: true,
+                favorites_only: false,
+                sort_by: "price_asc".into(),
+                page: 1,
+                page_size: 50,
+            },
+        );
+        assert_eq!(all_res.total_matched, 2);
+        assert!(all_res.items.iter().any(|it| it.key == "item:299999"));
     }
 }

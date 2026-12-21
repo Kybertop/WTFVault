@@ -3,7 +3,7 @@
   import { isTauriRuntime } from "../lib/api";
 
   let {
-    appVersion = "0.3.6",
+    appVersion = "0.3.7",
     runningWow = null,
     syncStatusLabel = "Ready",
     syncStatusTone = "emerald",

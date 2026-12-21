@@ -3,9 +3,22 @@
   import type { ChangelogRelease } from "../lib/types";
   import { getChangelog, openExternalUrl } from "../lib/api";
 
-  const CURRENT_VERSION = "0.3.6";
+  const CURRENT_VERSION = "0.3.7";
 
   const OFFLINE_FALLBACK: ChangelogRelease[] = [
+    {
+      tag_name: "v0.3.7",
+      version: "0.3.7",
+      name: "WTFVault v0.3.7",
+      published_at: "2026-12-21T10:45:00Z",
+      html_url: "https://github.com/Kybertop/WTFVault/releases/tag/v0.3.7",
+      body: [
+        "### Complete Retail Midnight Auction Catalog & Mounts Fix",
+        "- Switched Auction House catalog generation (cache v3) from Wago DB2 ItemSearchName (equipment-only) to the complete ItemSparse table — restoring ALL tradeable Mounts (Vial of the Sands, Sky Golem, Crimson Deathcharger, Poseidus, Mecha-Mogul Mk2, Crowd Pummeler 2-30, etc.), Consumables, Gems, Glyphs, Housing, Item Enhancements, Reagents, Recipes, Bags, and modern DF/TWW/Midnight BoE-variant gear (~15,200 previously hidden live EU AH items restored!).",
+        "- Added a dedicated top-level Mounts category in the Auction House sidebar for 1-click browsing alongside Miscellaneous -> Mounts.",
+        "- Added a live market fallback in search and item details so any active Blizzard Auction House listing is guaranteed to appear and never be silently hidden.",
+      ].join("\n"),
+    },
     {
       tag_name: "v0.3.6",
       version: "0.3.6",

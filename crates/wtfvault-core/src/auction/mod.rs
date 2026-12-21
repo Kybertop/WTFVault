@@ -10,7 +10,7 @@ use crate::auction::blizzard::{
     CachedOAuthToken,
 };
 use crate::auction::catalog::{ensure_catalog, load_cached_catalog};
-use crate::auction::search::{build_item_summary, search_catalog};
+use crate::auction::search::{build_item_summary, search_catalog, synthesize_market_fallback_item};
 use crate::auction::token::fetch_live_wow_token;
 use crate::auction::types::{
     default_midnight_categories, AuctionCatalog, AuctionRegion, AuctionSearchQuery,
@@ -322,15 +322,20 @@ impl AuctionEngine {
         let catalog = cat_guard
             .as_ref()
             .ok_or_else(|| VaultError::Auction("Auction catalog is not loaded yet.".into()))?;
-        let item = catalog
-            .get(key)
-            .ok_or_else(|| VaultError::Auction(format!("Item {key} not found in catalog")))?;
-
         let market_guard = match region {
             AuctionRegion::Eu => self.eu_market.read().await,
             AuctionRegion::Us => self.us_market.read().await,
         };
         let market_entry = market_guard.as_ref().and_then(|m| m.items.get(key));
+        let fallback_item;
+        let item = if let Some(found) = catalog.get(key) {
+            found
+        } else if let Some(m) = market_entry {
+            fallback_item = synthesize_market_fallback_item(key, m);
+            &fallback_item
+        } else {
+            return Err(VaultError::Auction(format!("Item {key} not found in catalog")));
+        };
         let summary = build_item_summary(item, market_entry, favorites);
 
         let (realms, commodity_tiers) = match market_entry {

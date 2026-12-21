@@ -61,7 +61,10 @@ pub struct AhCategory {
     pub subcategories: Vec<AhSubCategory>,
 }
 
-/// Exact 15 Retail Midnight in-game Auction House categories in display order.
+/// Virtual top-level category ID for dedicated Mounts quick-access (maps to class 15, subclass 5).
+pub const MOUNT_CATEGORY_ID: u8 = 105;
+
+/// Retail Midnight in-game Auction House categories in display order (including dedicated Mounts).
 pub fn default_midnight_categories() -> Vec<AhCategory> {
     vec![
         AhCategory {
@@ -117,6 +120,11 @@ pub fn default_midnight_categories() -> Vec<AhCategory> {
         AhCategory {
             class_id: 20,
             name: "Housing".into(),
+            subcategories: vec![],
+        },
+        AhCategory {
+            class_id: MOUNT_CATEGORY_ID,
+            name: "Mounts".into(),
             subcategories: vec![],
         },
         AhCategory {
