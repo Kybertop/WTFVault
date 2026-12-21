@@ -1,6 +1,6 @@
 local ADDON_NAME, ns = ...
 
-local ADDON_VERSION = "0.2.0"
+local ADDON_VERSION = "0.2.1"
 local SCHEMA_VERSION = 2
 
 local SYNC_CVARS = {

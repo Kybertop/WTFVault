@@ -114,6 +114,7 @@ pub fn run() {
             commands::dismiss_popout,
             commands::check_for_update,
             commands::install_update_and_relaunch,
+            commands::get_changelog,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();

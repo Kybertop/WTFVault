@@ -22,7 +22,7 @@ use wtfvault_core::storage::atomic::atomic_write_bytes;
 use wtfvault_core::storage::crypto::CryptoConfig;
 use wtfvault_core::wow::addons::{scan_addons_dir, AddOnsScanResult};
 use wtfvault_core::storage::bundle::SyncProgress;
-use wtfvault_core::updater::{check_latest_release, download_and_verify_update, UpdateInfo, UpdateProgress};
+use wtfvault_core::updater::{check_latest_release, download_and_verify_update, fetch_changelog, ChangelogRelease, UpdateInfo, UpdateProgress};
 use wtfvault_core::wow::char_clone::{copy_character_settings, delete_ghost_characters, CharCloneResult, GhostCleanupResult};
 use wtfvault_core::wow::discovery::{
     discover_accounts, discover_flavors, discover_wow_installations, AccountSummary,
@@ -33,7 +33,7 @@ use wtfvault_core::{
     BackupResult,
 };
 
-pub const EMBEDDED_ADDON_VERSION: &str = "0.2.0";
+pub const EMBEDDED_ADDON_VERSION: &str = "0.2.1";
 
 pub const ADDON_FILES: &[(&str, &str)] = &[
     ("WTFVault.toc", include_str!("../../../addon/WTFVault/WTFVault.toc")),
@@ -154,6 +154,11 @@ pub async fn get_app_state(state: State<'_, Arc<AppState>>) -> Result<AppBootstr
         }
     }
 
+    if cfg.auto_install_addon {
+        if let Some(root) = cfg.wow_root.as_deref() {
+            let _ = ensure_companion_addon_for_root(root);
+        }
+    }
     let flavors = cfg
         .wow_root
         .as_deref()
@@ -904,4 +909,11 @@ pub async fn install_update_and_relaunch(
     tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     app.exit(0);
     Ok(format!("Updating to v{}", target_info.latest_version))
+}
+
+#[tauri::command]
+pub async fn get_changelog() -> Result<Vec<ChangelogRelease>, String> {
+    fetch_changelog(env!("CARGO_PKG_VERSION"))
+        .await
+        .map_err(map_err)
 }

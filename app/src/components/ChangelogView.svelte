@@ -1,0 +1,169 @@
+<script lang="ts">
+  import { onMount } from "svelte";
+  import type { ChangelogRelease } from "../lib/types";
+  import { getChangelog, openExternalUrl } from "../lib/api";
+
+  const CURRENT_VERSION = "0.3.2";
+
+  const OFFLINE_FALLBACK: ChangelogRelease[] = [
+    {
+      tag_name: "v0.3.2",
+      version: "0.3.2",
+      name: "WTFVault v0.3.2",
+      published_at: "2026-12-21T08:55:00Z",
+      html_url: "https://github.com/Kybertop/WTFVault/releases/tag/v0.3.2",
+      body: [
+        "- Fixed character metadata loading for multi-word realms (e.g. Tarren Mill vs TarrenMill normalization) so Level, ilvl, Class, Faction, and Total Account Gold populate accurately.",
+        "- Added automatic fallback character enrichment from existing SavedInstances.lua and ElvUI.lua SavedVariables so alts populate immediately.",
+        "- Updated WTFVault Companion Addon to v0.2.1 with pcall-guarded Midnight 12.1.7 spec capture and guaranteed auto-install/update on startup.",
+        "- Restored Installed AddOns tab in the sidebar and added this in-app Changelog view.",
+      ].join("\n"),
+    },
+    {
+      tag_name: "v0.3.1",
+      version: "0.3.1",
+      name: "WTFVault v0.3.1",
+      published_at: "2026-12-21T08:35:00Z",
+      html_url: "https://github.com/Kybertop/WTFVault/releases/tag/v0.3.1",
+      body: "- Fixed MEGA and Google Drive login persistence across restarts by enabling native Windows Credential Manager (windows-native) in keyring v3.",
+    },
+    {
+      tag_name: "v0.3.0",
+      version: "0.3.0",
+      name: "WTFVault v0.3.0",
+      published_at: "2026-12-21T08:25:00Z",
+      html_url: "https://github.com/Kybertop/WTFVault/releases/tag/v0.3.0",
+      body: [
+        "- Added Force Restore While WoW Is Open with automatic safety rollback and locked-file reporting.",
+        "- Added Full AddOns Sync (Interface/AddOns) toggle with real local folder size and storage/time warning.",
+        "- Added Safe Auto-Sync with Confirmation banner so background sync never silently overwrites Cloud.",
+        "- Added Automatic Self-Updater via GitHub Releases with SHA-256 verification and instant relaunch.",
+      ].join("\n"),
+    },
+    {
+      tag_name: "v0.2.1",
+      version: "0.2.1",
+      name: "WTFVault v0.2.1",
+      published_at: "2026-12-21T08:11:00Z",
+      html_url: "https://github.com/Kybertop/WTFVault/releases/tag/v0.2.1",
+      body: [
+        "- Redesigned Sync & Restore into clear side-by-side Cloud -> This PC and This PC -> Cloud cards with collapsed Changed AddOns.",
+        "- Added full live progress reporting (downloading, verifying, rollback, applying, queued) across titlebar, modal, and bottom bar.",
+      ].join("\n"),
+    },
+    {
+      tag_name: "v0.2.0",
+      version: "0.2.0",
+      name: "WTFVault v0.2.0",
+      published_at: "2026-12-20T16:30:00Z",
+      html_url: "https://github.com/Kybertop/WTFVault/releases/tag/v0.2.0",
+      body: [
+        "- Added native MEGA cloud sync (20 GB free) with fast 8 MiB chunked tar.zst resumable bundles.",
+        "- Added character search, sorting, realm grouping, Main Character Template cloning, and safe Ghost Character cleanup.",
+      ].join("\n"),
+    },
+  ];
+
+  let releases = $state<ChangelogRelease[]>(OFFLINE_FALLBACK);
+  let loading = $state(false);
+  let sourceNote = $state<string>("Embedded release history");
+
+  function parseBullets(body: string): string[] {
+    return body
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l.startsWith("- ") || l.startsWith("* "))
+      .map((l) => l.replace(/^[-*]\s+/, "").replaceAll("**", "").replaceAll("`", ""));
+  }
+
+  function formatDate(iso: string): string {
+    if (!iso) return "";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso;
+    return d.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+  }
+
+  async function loadLive() {
+    loading = true;
+    try {
+      const live = await getChangelog();
+      if (live.length > 0) {
+        releases = live;
+        sourceNote = "Synced from GitHub Releases (Kybertop/WTFVault)";
+      }
+    } catch {
+      sourceNote = "Offline mode - showing embedded release history";
+    } finally {
+      loading = false;
+    }
+  }
+
+  onMount(() => {
+    loadLive();
+  });
+</script>
+
+<div class="p-6 max-w-[900px] mx-auto space-y-5">
+  <div class="flex items-start justify-between gap-4">
+    <div>
+      <h1 class="text-[20px] font-semibold tracking-tight text-[#EDEFF5]">Changelog</h1>
+      <p class="mt-1 text-[12.5px] text-[#8E95A5]">
+        Release history for WTFVault ({sourceNote}).
+      </p>
+    </div>
+    <button
+      disabled={loading}
+      onclick={loadLive}
+      class="px-3 py-1.5 rounded-md bg-[#161920] hover:bg-[#1D212B] border border-white/[0.08] text-[12px] text-[#EDEFF5] shrink-0 disabled:opacity-50"
+    >
+      {loading ? "Refreshing..." : "Refresh"}
+    </button>
+  </div>
+
+  <div class="space-y-3.5">
+    {#each releases as rel, idx}
+      {@const bullets = parseBullets(rel.body)}
+      <article class="vault-card rounded-lg p-5 space-y-3">
+        <div class="flex items-center justify-between gap-3">
+          <div class="flex items-center gap-2.5 flex-wrap">
+            <h2 class="text-[15px] font-semibold text-[#EDEFF5]">{rel.name}</h2>
+            <span class="px-2 py-0.5 rounded bg-white/[0.05] font-mono-code text-[11px] text-[#8E95A5]">
+              {rel.tag_name}
+            </span>
+            {#if rel.version === CURRENT_VERSION}
+              <span class="px-2 py-0.5 rounded bg-[#34C77B]/15 border border-[#34C77B]/35 text-[10.5px] font-medium text-[#34C77B]">
+                Current
+              </span>
+            {/if}
+            {#if idx === 0}
+              <span class="px-2 py-0.5 rounded bg-[#5B8DEF]/15 border border-[#5B8DEF]/35 text-[10.5px] font-medium text-[#5B8DEF]">
+                Latest
+              </span>
+            {/if}
+          </div>
+          <div class="flex items-center gap-3 shrink-0">
+            {#if rel.published_at}
+              <span class="text-[11.5px] font-mono-code text-[#8E95A5]">{formatDate(rel.published_at)}</span>
+            {/if}
+            <button
+              onclick={() => openExternalUrl(rel.html_url)}
+              class="px-2.5 py-1 rounded bg-[#1D212B] hover:bg-[#252A36] border border-white/[0.08] text-[11px] text-[#EDEFF5]"
+            >
+              GitHub -&gt;
+            </button>
+          </div>
+        </div>
+
+        {#if bullets.length > 0}
+          <ul class="space-y-1.5 text-[12.5px] text-[#C8CDD9] pl-4 list-disc">
+            {#each bullets as item}
+              <li class="leading-relaxed">{item}</li>
+            {/each}
+          </ul>
+        {:else if rel.body}
+          <p class="text-[12.5px] text-[#C8CDD9] whitespace-pre-line leading-relaxed">{rel.body}</p>
+        {/if}
+      </article>
+    {/each}
+  </div>
+</div>

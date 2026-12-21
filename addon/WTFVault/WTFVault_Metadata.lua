@@ -16,8 +16,8 @@ local function Round1(v)
 end
 
 function ns:GetCurrentProfileKey()
-    local name, realm = UnitFullName("player")
-    realm = realm or GetRealmName() or "Unknown"
+    local name, fullRealm = UnitFullName("player")
+    local realm = GetRealmName() or fullRealm or "Unknown"
     return (name or "Unknown") .. " - " .. realm
 end
 
@@ -57,17 +57,28 @@ function ns:CollectCharacterMetadata(nowUtc)
         zoneName = GetZoneText() or ""
     end
 
-    local specIndex = C_SpecializationInfo and C_SpecializationInfo.GetSpecialization and C_SpecializationInfo.GetSpecialization() or GetSpecialization()
+    local specIndex = nil
+    if C_SpecializationInfo and C_SpecializationInfo.GetSpecialization then
+        local ok, idx = pcall(C_SpecializationInfo.GetSpecialization)
+        if ok then specIndex = idx end
+    elseif GetSpecialization then
+        local ok, idx = pcall(GetSpecialization)
+        if ok then specIndex = idx end
+    end
     local specId, specName = 0, ""
     if specIndex then
         if C_SpecializationInfo and C_SpecializationInfo.GetSpecializationInfo then
-            local id, sName = C_SpecializationInfo.GetSpecializationInfo(specIndex)
-            specId = id or 0
-            specName = sName or ""
-        else
-            local id, sName = GetSpecializationInfo(specIndex)
-            specId = id or 0
-            specName = sName or ""
+            local ok, id, sName = pcall(C_SpecializationInfo.GetSpecializationInfo, specIndex)
+            if ok then
+                specId = id or 0
+                specName = sName or ""
+            end
+        elseif GetSpecializationInfo then
+            local ok, id, sName = pcall(GetSpecializationInfo, specIndex)
+            if ok then
+                specId = id or 0
+                specName = sName or ""
+            end
         end
     end
 

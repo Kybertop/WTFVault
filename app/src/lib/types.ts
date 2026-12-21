@@ -324,3 +324,12 @@ export interface UpdateProgress {
   total_bytes: number;
   message: string;
 }
+
+export interface ChangelogRelease {
+  tag_name: string;
+  version: string;
+  name: string;
+  published_at: string;
+  html_url: string;
+  body: string;
+}

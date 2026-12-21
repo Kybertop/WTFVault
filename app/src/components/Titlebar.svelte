@@ -7,11 +7,13 @@
     syncStatusLabel = "Ready",
     syncStatusTone = "emerald",
     cloudConnected = false,
+    onOpenChangelog,
   }: {
     runningWow: string | null;
     syncStatusLabel: string;
     syncStatusTone: "emerald" | "blue" | "amber" | "crimson" | "muted";
     cloudConnected: boolean;
+    onOpenChangelog?: () => void;
   } = $props();
 
   async function minimizeWin() {
@@ -59,7 +61,11 @@
       </svg>
     </div>
     <span class="text-[13px] font-semibold tracking-tight text-[#EDEFF5]">WTFVault</span>
-    <span class="text-[11px] font-mono-code text-[#5A6170]">v0.3.1</span>
+    <button
+      onclick={() => onOpenChangelog?.()}
+      title="View Changelog"
+      class="px-1.5 py-0.5 rounded text-[11px] font-mono-code text-[#8E95A5] hover:text-[#EDEFF5] hover:bg-[#1D212B] transition-colors"
+    >v0.3.2</button>
   </div>
 
   <div data-tauri-drag-region class="flex items-center gap-2">

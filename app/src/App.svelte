@@ -37,6 +37,7 @@
   import SyncModal from "./components/SyncModal.svelte";
   import RollbacksView from "./components/RollbacksView.svelte";
   import SettingsView from "./components/SettingsView.svelte";
+  import ChangelogView from "./components/ChangelogView.svelte";
   import PopoutView from "./components/PopoutView.svelte";
   import OnboardingWizard from "./components/OnboardingWizard.svelte";
 
@@ -358,6 +359,7 @@
       cloudConnected={bootstrap.cloud_auth.connected}
       syncStatusLabel={headerStatus.label}
       syncStatusTone={headerStatus.tone}
+      onOpenChangelog={() => (activeView = "changelog")}
     />
 
     <div class="flex-1 flex min-h-0">
@@ -475,6 +477,8 @@
               {busy}
               onUndo={handleUndoRollback}
             />
+          {:else if activeView === "changelog"}
+            <ChangelogView />
           {:else}
             <SettingsView {bootstrap} {addonsFolderBytes} onRefresh={refreshAll} onOpenWizard={() => (showWizard = true)} />
           {/if}

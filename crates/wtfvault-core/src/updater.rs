@@ -7,6 +7,18 @@ use std::sync::Arc;
 
 pub const GITHUB_LATEST_RELEASE_URL: &str =
     "https://api.github.com/repos/Kybertop/WTFVault/releases/latest";
+pub const GITHUB_RELEASES_LIST_URL: &str =
+    "https://api.github.com/repos/Kybertop/WTFVault/releases?per_page=15";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChangelogRelease {
+    pub tag_name: String,
+    pub version: String,
+    pub name: String,
+    pub published_at: String,
+    pub html_url: String,
+    pub body: String,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdateInfo {
@@ -34,6 +46,10 @@ pub type UpdateProgressCallback = Arc<dyn Fn(UpdateProgress) + Send + Sync>;
 #[derive(Debug, Deserialize)]
 struct GithubReleaseDto {
     tag_name: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    published_at: Option<String>,
     html_url: String,
     #[serde(default)]
     body: Option<String>,
@@ -268,6 +284,54 @@ pub async fn download_and_verify_update(
     Ok(target_path)
 }
 
+
+pub fn parse_github_releases_json(json: &str) -> Result<Vec<ChangelogRelease>> {
+    let dtos: Vec<GithubReleaseDto> = serde_json::from_str(json)
+        .map_err(|e| VaultError::Cloud(format!("Failed to parse GitHub releases list: {e}")))?;
+    Ok(dtos
+        .into_iter()
+        .map(|d| {
+            let version = d.tag_name.trim().trim_start_matches(['v', 'V']).to_string();
+            ChangelogRelease {
+                name: d.name.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| d.tag_name.clone()),
+                tag_name: d.tag_name,
+                version,
+                published_at: d.published_at.unwrap_or_default(),
+                html_url: d.html_url,
+                body: d.body.unwrap_or_default(),
+            }
+        })
+        .collect())
+}
+
+pub async fn fetch_changelog(current_version: &str) -> Result<Vec<ChangelogRelease>> {
+    let client = reqwest::Client::builder()
+        .user_agent(format!("WTFVault/{current_version}"))
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| VaultError::Cloud(format!("HTTP client error: {e}")))?;
+
+    let resp = client
+        .get(GITHUB_RELEASES_LIST_URL)
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
+        .map_err(|e| VaultError::Cloud(format!("Failed to fetch GitHub releases: {e}")))?;
+
+    if !resp.status().is_success() {
+        return Err(VaultError::Cloud(format!(
+            "GitHub changelog request returned HTTP {}",
+            resp.status()
+        )));
+    }
+
+    let text = resp
+        .text()
+        .await
+        .map_err(|e| VaultError::Cloud(format!("Failed to read GitHub changelog response: {e}")))?;
+    parse_github_releases_json(&text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -325,5 +389,22 @@ mod tests {
         assert_eq!(parsed, expected);
         assert!(verify_downloaded_sha256(payload, &parsed));
         assert!(!verify_downloaded_sha256(b"tampered", &parsed));
+    }
+
+    #[test]
+    fn parses_github_releases_list_for_changelog() {
+        let sample = r#"[
+            {
+                "tag_name": "v0.3.2",
+                "name": "WTFVault v0.3.2",
+                "published_at": "2026-12-21T08:50:00Z",
+                "html_url": "https://github.com/Kybertop/WTFVault/releases/tag/v0.3.2",
+                "body": "- Fixed character data loading\n- Added Changelog view"
+            }
+        ]"#;
+        let list = parse_github_releases_json(sample).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].version, "0.3.2");
+        assert_eq!(list[0].name, "WTFVault v0.3.2");
     }
 }

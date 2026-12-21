@@ -323,6 +323,124 @@ pub fn discover_flavors(wow_root: &Path) -> Vec<FlavorInfo> {
     flavors
 }
 
+pub fn normalize_realm_key(realm: &str) -> String {
+    realm
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '-' && *c != '\'' && *c != '\u{2019}')
+        .flat_map(|c| c.to_lowercase())
+        .collect()
+}
+
+fn char_lookup_key(realm: &str, name: &str) -> String {
+    format!("{}::{}", normalize_realm_key(realm), name.trim().to_lowercase())
+}
+
+fn enrich_from_saved_instances(account_path: &Path, char_meta: &mut BTreeMap<String, CompanionCharMeta>) {
+    let si_path = account_path.join("SavedVariables").join("SavedInstances.lua");
+    let Ok(raw_bytes) = std::fs::read(&si_path) else {
+        return;
+    };
+    let raw = String::from_utf8_lossy(&raw_bytes);
+    let Ok(parsed) = parse_saved_variables(&raw) else {
+        return;
+    };
+    let Some(LuaValue::Table(db)) = parsed.get("SavedInstancesDB") else {
+        return;
+    };
+    let Some(toons) = db.get_table("Toons") else {
+        return;
+    };
+    for (toon_key, val) in &toons.map {
+        let LuaValue::Table(t) = val else { continue };
+        let Some((char_name, realm_name)) = toon_key.split_once(" - ") else {
+            continue;
+        };
+        let lookup = char_lookup_key(realm_name, char_name);
+        let entry = char_meta.entry(lookup).or_default();
+        if entry.class_file.is_none() {
+            entry.class_file = t.get_str("Class").map(String::from);
+        }
+        if entry.level.is_none() {
+            entry.level = t.get_number("Level").map(|n| n.max(0.0) as u32);
+        }
+        if entry.faction.is_none() {
+            entry.faction = t.get_str("Faction").map(String::from);
+        }
+        if entry.money_copper.is_none() {
+            entry.money_copper = t.get_number("Money").map(|n| n.max(0.0) as u64);
+        }
+        if entry.ilvl_equipped.is_none() {
+            entry.ilvl_equipped = t.get_number("ILe").or_else(|| t.get_number("IL")).map(|n| n as f32);
+        }
+        if entry.ilvl_overall.is_none() {
+            entry.ilvl_overall = t.get_number("IL").map(|n| n as f32);
+        }
+        if entry.zone_name.is_none() {
+            entry.zone_name = t.get_str("Zone").map(String::from);
+        }
+        if entry.last_seen_utc.is_none() {
+            entry.last_seen_utc = t.get_number("LastSeen").map(|n| n as i64);
+        }
+    }
+}
+
+fn enrich_from_elvui(account_path: &Path, char_meta: &mut BTreeMap<String, CompanionCharMeta>) {
+    let elv_path = account_path.join("SavedVariables").join("ElvUI.lua");
+    let Ok(raw_bytes) = std::fs::read(&elv_path) else {
+        return;
+    };
+    let raw = String::from_utf8_lossy(&raw_bytes);
+    let Ok(parsed) = parse_saved_variables(&raw) else {
+        return;
+    };
+    let Some(LuaValue::Table(db)) = parsed.get("ElvDB") else {
+        return;
+    };
+
+    if let Some(gold_tbl) = db.get_table("gold") {
+        for (realm_name, realm_val) in &gold_tbl.map {
+            let LuaValue::Table(rt) = realm_val else { continue };
+            for (char_name, money_val) in &rt.map {
+                if let LuaValue::Number(n) = money_val {
+                    let lookup = char_lookup_key(realm_name, char_name);
+                    let entry = char_meta.entry(lookup).or_default();
+                    if entry.money_copper.is_none() {
+                        entry.money_copper = Some((*n).max(0.0) as u64);
+                    }
+                }
+            }
+        }
+    }
+    if let Some(class_tbl) = db.get_table("class") {
+        for (realm_name, realm_val) in &class_tbl.map {
+            let LuaValue::Table(rt) = realm_val else { continue };
+            for (char_name, cls_val) in &rt.map {
+                if let LuaValue::String(cls) = cls_val {
+                    let lookup = char_lookup_key(realm_name, char_name);
+                    let entry = char_meta.entry(lookup).or_default();
+                    if entry.class_file.is_none() {
+                        entry.class_file = Some(cls.clone());
+                    }
+                }
+            }
+        }
+    }
+    if let Some(fac_tbl) = db.get_table("faction") {
+        for (realm_name, realm_val) in &fac_tbl.map {
+            let LuaValue::Table(rt) = realm_val else { continue };
+            for (char_name, fac_val) in &rt.map {
+                if let LuaValue::String(fac) = fac_val {
+                    let lookup = char_lookup_key(realm_name, char_name);
+                    let entry = char_meta.entry(lookup).or_default();
+                    if entry.faction.is_none() {
+                        entry.faction = Some(fac.clone());
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 struct CompanionCharMeta {
     class_file: Option<String>,
@@ -367,9 +485,13 @@ fn read_companion_db(
         for (_k, val) in &chars_tbl.map {
             if let LuaValue::Table(ct) = val {
                 let name = ct.get_str("name").unwrap_or_default();
-                let realm = ct.get_str("realm").unwrap_or_default();
+                let realm = ct
+                    .get_str("realm")
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| ct.get_str("normalizedRealm"))
+                    .unwrap_or_default();
                 if !name.is_empty() && !realm.is_empty() {
-                    let lookup = format!("{}::{}", realm.to_lowercase(), name.to_lowercase());
+                    let lookup = char_lookup_key(realm, name);
                     char_meta.insert(
                         lookup,
                         CompanionCharMeta {
@@ -469,7 +591,10 @@ pub fn discover_accounts(
             _ => continue,
         };
 
-        let (companion_integrity, char_meta) = read_companion_db(&acc_path);
+        let (companion_integrity, mut char_meta) = read_companion_db(&acc_path);
+        let companion_keys: HashSet<String> = char_meta.keys().cloned().collect();
+        enrich_from_saved_instances(&acc_path, &mut char_meta);
+        enrich_from_elvui(&acc_path, &mut char_meta);
         let account_saved_vars =
             scan_saved_vars_dir(&acc_path.join("SavedVariables"), "SavedVariables");
         let mut total_saved_vars_count = account_saved_vars.len();
@@ -504,9 +629,8 @@ pub fn discover_accounts(
                         total_saved_vars_count += char_sv.len();
                         total_bytes += char_bytes;
 
-                        let lookup =
-                            format!("{}::{}", realm_name.to_lowercase(), char_name.to_lowercase());
-                        let seen_by_addon = char_meta.contains_key(&lookup);
+                        let lookup = char_lookup_key(&realm_name, &char_name);
+                        let seen_by_addon = companion_keys.contains(&lookup);
                         let meta = char_meta.get(&lookup).cloned().unwrap_or_default();
                         let (folder_bytes, last_modified_utc) = scan_char_folder_activity(&char_path);
                         let days_inactive = last_modified_utc.map(|dt| {
@@ -592,5 +716,80 @@ mod tests {
         assert_eq!(found[0].total_accounts, 1);
         assert_eq!(found[1].source, "battlenet_config");
         assert!(!found[1].companion_addon_installed);
+    }
+
+    #[test]
+    fn normalizes_realm_names_and_enriches_from_saved_instances_and_elvui() {
+        let dir = tempfile::tempdir().unwrap();
+        let wow_root = dir.path();
+        let acc = wow_root
+            .join("_retail_")
+            .join("WTF")
+            .join("Account")
+            .join("467161687#1");
+        let sv = acc.join("SavedVariables");
+        std::fs::create_dir_all(&sv).unwrap();
+        std::fs::create_dir_all(acc.join("Tarren Mill").join("Yoyoyu")).unwrap();
+        std::fs::create_dir_all(acc.join("Outland").join("Twinkypie")).unwrap();
+
+        // Companion addon writes normalized realm "TarrenMill" (no space)
+        std::fs::write(
+            sv.join("WTFVault.lua"),
+            r#"WTFVaultDB = {
+                ["characters"] = {
+                    ["TarrenMill-Yoyoyu"] = {
+                        ["name"] = "Yoyoyu",
+                        ["realm"] = "TarrenMill",
+                        ["classFile"] = "PALADIN",
+                        ["level"] = 80,
+                        ["faction"] = "Horde",
+                        ["moneyCopper"] = 15451770,
+                        ["ilvlEquipped"] = 102,
+                        ["ilvlOverall"] = 102,
+                    },
+                },
+            }"#,
+        )
+        .unwrap();
+
+        // SavedInstances fallback for Twinkypie - Outland (not yet in WTFVaultDB)
+        std::fs::write(
+            sv.join("SavedInstances.lua"),
+            r#"SavedInstancesDB = {
+                ["Toons"] = {
+                    ["Twinkypie - Outland"] = {
+                        ["Class"] = "MONK",
+                        ["Level"] = 70,
+                        ["Faction"] = "Alliance",
+                        ["IL"] = 480,
+                        ["ILe"] = 476.5,
+                        ["Money"] = 2500000,
+                        ["Zone"] = "Stormwind City",
+                    },
+                },
+            }"#,
+        )
+        .unwrap();
+
+        let cfg = AppConfig::default();
+        let accounts = discover_accounts(wow_root, "_retail_", &cfg).unwrap();
+        assert_eq!(accounts.len(), 1);
+        let a = &accounts[0];
+        assert_eq!(a.total_money_copper, 15451770 + 2500000);
+
+        let yoyo = a.characters.iter().find(|c| c.name == "Yoyoyu").unwrap();
+        assert_eq!(yoyo.realm, "Tarren Mill");
+        assert_eq!(yoyo.level, Some(80));
+        assert_eq!(yoyo.class_file.as_deref(), Some("PALADIN"));
+        assert_eq!(yoyo.money_copper, Some(15451770));
+        assert_eq!(yoyo.ilvl_equipped, Some(102.0));
+        assert!(yoyo.seen_by_addon);
+
+        let twink = a.characters.iter().find(|c| c.name == "Twinkypie").unwrap();
+        assert_eq!(twink.level, Some(70));
+        assert_eq!(twink.class_file.as_deref(), Some("MONK"));
+        assert_eq!(twink.faction.as_deref(), Some("Alliance"));
+        assert_eq!(twink.money_copper, Some(2500000));
+        assert!(!twink.seen_by_addon);
     }
 }

@@ -17,6 +17,7 @@ import type {
   RestoreOptions,
   RollbackReceipt,
   SyncDiff,
+  ChangelogRelease,
   UpdateInfo,
 } from "./types";
 
@@ -360,4 +361,9 @@ export async function checkForUpdate(): Promise<UpdateInfo> {
 export async function installUpdateAndRelaunch(info?: UpdateInfo): Promise<string> {
   if (!isTauriRuntime()) return "Demo mode";
   return invoke<string>("install_update_and_relaunch", { info: info ?? null });
+}
+
+export async function getChangelog(): Promise<ChangelogRelease[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<ChangelogRelease[]>("get_changelog");
 }
