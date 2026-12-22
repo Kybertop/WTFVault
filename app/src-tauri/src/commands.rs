@@ -23,7 +23,10 @@ use wtfvault_core::storage::crypto::CryptoConfig;
 use wtfvault_core::wow::addons::{scan_addons_dir, AddOnsScanResult};
 use wtfvault_core::storage::bundle::SyncProgress;
 use wtfvault_core::updater::{check_latest_release, download_and_verify_update, fetch_changelog, ChangelogRelease, UpdateInfo, UpdateProgress};
-use wtfvault_core::wow::char_clone::{copy_character_settings, delete_ghost_characters, CharCloneResult, GhostCleanupResult};
+use wtfvault_core::wow::char_clone::{
+    cleanup_characters, copy_character_settings, delete_ghost_characters,
+    prune_applied_template_entries, CharCloneResult, CharacterCleanupResult, GhostCleanupResult,
+};
 use wtfvault_core::wow::discovery::{
     discover_accounts, discover_flavors, discover_wow_installations, AccountSummary,
     DetectedWowInstallation, FlavorInfo,
@@ -859,14 +862,51 @@ pub async fn delete_ghost_characters_cmd(
     let mut cfg_mut = state.config.lock().await.clone();
     let acc_key = AppConfig::account_key(&flavor, &account_id);
     if let Some(applied) = cfg_mut.applied_template_characters.get_mut(&acc_key) {
-        applied.retain(|entry| {
-            !pairs.iter().any(|(r, c)| {
-                entry.eq_ignore_ascii_case(&format!("{r}::{c}"))
-                    || entry.eq_ignore_ascii_case(&format!("{c} - {r}"))
-                    || entry.eq_ignore_ascii_case(&format!("{r}-{c}"))
-            })
-        });
-        state.save_config(cfg_mut).await;
+        if prune_applied_template_entries(applied, &pairs) > 0 {
+            state.save_config(cfg_mut).await;
+        }
+    }
+    Ok(res)
+}
+
+#[tauri::command]
+pub async fn cleanup_characters_cmd(
+    state: State<'_, Arc<AppState>>,
+    flavor: String,
+    account_id: String,
+    targets: Vec<GhostCharTarget>,
+) -> Result<CharacterCleanupResult, String> {
+    let (mut cfg, _, data_dir) = state.snapshot_context().await;
+    let wow_root = cfg
+        .wow_root
+        .clone()
+        .ok_or_else(|| "WoW installation path is not configured".to_string())?;
+    let acc_key = AppConfig::account_key(&flavor, &account_id);
+    let protected_main = cfg
+        .main_character_per_account
+        .get(&acc_key)
+        .map(|m| (m.realm.as_str(), m.character_name.as_str()));
+    let pairs: Vec<(String, String)> = targets.into_iter().map(|t| (t.realm, t.name)).collect();
+    let res = cleanup_characters(
+        &wow_root,
+        &flavor,
+        &account_id,
+        &pairs,
+        protected_main,
+        &data_dir,
+        &SysinfoProcessChecker,
+    )
+    .map_err(map_err)?;
+
+    let deleted_pairs: Vec<(String, String)> = res
+        .deleted_keys
+        .iter()
+        .filter_map(|k| k.split_once("::").map(|(r, c)| (r.to_string(), c.to_string())))
+        .collect();
+    if let Some(applied) = cfg.applied_template_characters.get_mut(&acc_key) {
+        if prune_applied_template_entries(applied, &deleted_pairs) > 0 {
+            state.save_config(cfg).await;
+        }
     }
     Ok(res)
 }

@@ -1,10 +1,11 @@
 use crate::error::{Result, VaultError};
 use crate::safety::guards::ProcessChecker;
+use crate::safety::restore::RollbackReceipt;
 use crate::storage::atomic::atomic_write_bytes;
 use crate::wow::discovery::is_excluded_wtf_file;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use walkdir::WalkDir;
 
 const PER_CHAR_FILES: &[&str] = &[
@@ -380,6 +381,220 @@ pub fn delete_ghost_characters(
     })
 }
 
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CharacterCleanupResult {
+    pub deleted_count: usize,
+    pub skipped_protected: usize,
+    pub removed_empty_realms: usize,
+    pub bytes_freed: u64,
+    pub rollback_snapshot_id: String,
+    pub rollback_dir: PathBuf,
+    pub deleted_keys: Vec<String>,
+}
+
+fn validate_single_component(label: &str, value: &str) -> Result<()> {
+    if value.is_empty()
+        || value == "."
+        || value == ".."
+        || value.contains('/')
+        || value.contains('\\')
+        || value.contains(':')
+        || value.contains(' ')
+    {
+        return Err(VaultError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("Invalid {label} path component: '{value}'"),
+        )));
+    }
+    let mut comps = Path::new(value).components();
+    match (comps.next(), comps.next()) {
+        (Some(Component::Normal(_)), None) => Ok(()),
+        _ => Err(VaultError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("Invalid {label} path component: '{value}'"),
+        ))),
+    }
+}
+
+pub fn prune_applied_template_entries(
+    applied: &mut Vec<String>,
+    deleted_pairs: &[(String, String)],
+) -> usize {
+    let before = applied.len();
+    applied.retain(|entry| {
+        !deleted_pairs.iter().any(|(r, c)| {
+            entry.eq_ignore_ascii_case(&format!("{r}::{c}"))
+                || entry.eq_ignore_ascii_case(&format!("{c} - {r}"))
+                || entry.eq_ignore_ascii_case(&format!("{r}-{c}"))
+        })
+    });
+    before.saturating_sub(applied.len())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn cleanup_characters(
+    wow_root: &Path,
+    flavor: &str,
+    account_id: &str,
+    targets: &[(String, String)],
+    protected_main: Option<(&str, &str)>,
+    data_dir: &Path,
+    process_checker: &dyn ProcessChecker,
+) -> Result<CharacterCleanupResult> {
+    if let Some(proc_name) = process_checker.running_wow_process() {
+        return Err(VaultError::WowRunning(proc_name));
+    }
+    if targets.is_empty() {
+        return Err(VaultError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "No characters selected for deletion.",
+        )));
+    }
+
+    validate_single_component("flavor", flavor)?;
+    validate_single_component("account", account_id)?;
+
+    let flavor_root = wow_root.join(flavor);
+    let account_dir = flavor_root.join("WTF").join("Account").join(account_id);
+    if !account_dir.is_dir() {
+        return Err(VaultError::AccountNotFound(format!("{flavor}/{account_id}")));
+    }
+    let canonical_account = std::fs::canonicalize(&account_dir)?;
+
+    let mut skipped_protected = 0usize;
+    let mut validated: Vec<(String, String, PathBuf)> = Vec::new();
+    let mut seen_keys = std::collections::BTreeSet::new();
+
+    for (realm, char_name) in targets {
+        validate_single_component("realm", realm)?;
+        validate_single_component("character", char_name)?;
+        if realm.eq_ignore_ascii_case("SavedVariables") {
+            return Err(VaultError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Cannot delete the account SavedVariables directory.",
+            )));
+        }
+
+        if let Some((prot_realm, prot_char)) = protected_main {
+            if realm.eq_ignore_ascii_case(prot_realm) && char_name.eq_ignore_ascii_case(prot_char) {
+                skipped_protected += 1;
+                continue;
+            }
+        }
+
+        let key = format!("{}::{}", realm.to_ascii_lowercase(), char_name.to_ascii_lowercase());
+        if !seen_keys.insert(key) {
+            continue;
+        }
+
+        let char_dir = account_dir.join(realm).join(char_name);
+        if !char_dir.is_dir() {
+            continue;
+        }
+        let canonical_char = std::fs::canonicalize(&char_dir)?;
+        if !canonical_char.starts_with(&canonical_account) || canonical_char == canonical_account {
+            return Err(VaultError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("Character path escapes account directory: {realm}/{char_name}"),
+            )));
+        }
+        validated.push((realm.clone(), char_name.clone(), char_dir));
+    }
+
+    if validated.is_empty() {
+        return Err(VaultError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            if skipped_protected > 0 {
+                "No deletable characters matched (Main Char Template is protected)."
+            } else {
+                "None of the selected character folders exist on disk."
+            },
+        )));
+    }
+
+    // Step 1: Create a full Rollback History snapshot BEFORE deleting anything on disk.
+    let ts = Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
+    let safe_acc = account_id.replace(['#', '/', '\\', ':'], "_");
+    let rollback_id = format!("{ts}_{safe_acc}_char_cleanup");
+    let backup_dir = data_dir.join("rollbacks").join(&rollback_id);
+    let backup_files_dir = backup_dir.join("files");
+    std::fs::create_dir_all(&backup_files_dir)?;
+
+    let mut backed_up_files: Vec<String> = Vec::new();
+    let mut bytes_freed: u64 = 0;
+
+    for (_realm, _char_name, char_dir) in &validated {
+        for entry in WalkDir::new(char_dir).into_iter().filter_map(|e| e.ok()) {
+            let p = entry.path();
+            if p.is_file() {
+                let data = std::fs::read(p)?;
+                bytes_freed += data.len() as u64;
+                let rel = p
+                    .strip_prefix(&flavor_root)
+                    .map_err(|e| VaultError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))?;
+                let rel_str = rel
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                    .collect::<Vec<_>>()
+                    .join("/");
+                let dst = backup_files_dir.join(rel);
+                atomic_write_bytes(&dst, &data)?;
+                backed_up_files.push(rel_str);
+            }
+        }
+    }
+
+    let receipt = RollbackReceipt {
+        rollback_id: rollback_id.clone(),
+        created_utc: Utc::now(),
+        flavor: flavor.to_string(),
+        account_id: account_id.to_string(),
+        source_manifest_hash: format!("char_cleanup:{}char", validated.len()),
+        target_flavor_root: flavor_root,
+        backup_dir: backup_dir.clone(),
+        restored_files: Vec::new(),
+        backed_up_files,
+        skipped_locked_files: Vec::new(),
+    };
+    let receipt_bytes = serde_json::to_vec_pretty(&receipt)?;
+    atomic_write_bytes(&backup_dir.join("receipt.json"), &receipt_bytes)?;
+
+    // Step 2: Now that rollback snapshot is safely persisted, delete character folders & empty realms.
+    let mut deleted_count = 0usize;
+    let mut removed_empty_realms = 0usize;
+    let mut deleted_keys = Vec::with_capacity(validated.len());
+    let mut touched_realms = std::collections::BTreeSet::new();
+
+    for (realm, char_name, char_dir) in validated {
+        std::fs::remove_dir_all(&char_dir)?;
+        deleted_count += 1;
+        deleted_keys.push(format!("{realm}::{char_name}"));
+        touched_realms.insert(realm);
+    }
+
+    for realm in touched_realms {
+        let realm_dir = account_dir.join(&realm);
+        if realm_dir.is_dir() {
+            if let Ok(mut rd) = std::fs::read_dir(&realm_dir) {
+                if rd.next().is_none() && std::fs::remove_dir(&realm_dir).is_ok() {
+                    removed_empty_realms += 1;
+                }
+            }
+        }
+    }
+
+    Ok(CharacterCleanupResult {
+        deleted_count,
+        skipped_protected,
+        removed_empty_realms,
+        bytes_freed,
+        rollback_snapshot_id: rollback_id,
+        rollback_dir: backup_dir,
+        deleted_keys,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -469,5 +684,135 @@ ElvDB = {
         assert!(res.bytes_freed >= 3);
         assert!(!ghost.exists());
         assert!(res.rollback_dir.join("OldRealm/DeletedAlt/layout-local.txt").is_file());
+    }
+
+    struct RunningWowChecker;
+    impl ProcessChecker for RunningWowChecker {
+        fn running_wow_process(&self) -> Option<String> {
+            Some("Wow.exe".into())
+        }
+    }
+
+    #[test]
+    fn cleanup_characters_creates_restorable_rollback_and_removes_empty_realms() {
+        use crate::safety::restore::{list_rollbacks, undo_rollback};
+
+        let dir = tempdir().unwrap();
+        let wow_root = dir.path().join("wow");
+        let data_dir = dir.path().join("data");
+        let acc = wow_root.join("_retail_/WTF/Account/999#1");
+
+        let keep_char = acc.join("Tarren Mill/Kybertop");
+        let old1 = acc.join("Aggramar/OldAlt1");
+        let old2 = acc.join("Aggramar/OldAlt2");
+        std::fs::create_dir_all(keep_char.join("SavedVariables")).unwrap();
+        std::fs::create_dir_all(old1.join("SavedVariables")).unwrap();
+        std::fs::create_dir_all(&old2).unwrap();
+        std::fs::write(keep_char.join("layout-local.txt"), "main-layout").unwrap();
+        std::fs::write(old1.join("SavedVariables/ElvUI.lua"), "ElvDB = { a = 1 }").unwrap();
+        std::fs::write(old2.join("macros-cache.txt"), "MACRO 1").unwrap();
+
+        let res = cleanup_characters(
+            &wow_root,
+            "_retail_",
+            "999#1",
+            &[
+                ("Aggramar".into(), "OldAlt1".into()),
+                ("Aggramar".into(), "OldAlt2".into()),
+                ("Tarren Mill".into(), "Kybertop".into()), // protected!
+            ],
+            Some(("Tarren Mill", "Kybertop")),
+            &data_dir,
+            &NoWowChecker,
+        )
+        .unwrap();
+
+        assert_eq!(res.deleted_count, 2);
+        assert_eq!(res.skipped_protected, 1);
+        assert_eq!(res.removed_empty_realms, 1);
+        assert!(res.bytes_freed >= 24);
+        assert!(keep_char.is_dir(), "Protected Main Char Template must never be deleted");
+        assert!(!old1.exists());
+        assert!(!old2.exists());
+        assert!(!acc.join("Aggramar").exists(), "Empty realm folder must be removed");
+
+        // Rollback History lists it and undo_rollback restores both deleted characters
+        let rollbacks = list_rollbacks(&data_dir).unwrap();
+        assert_eq!(rollbacks.len(), 1);
+        assert_eq!(rollbacks[0].rollback_id, res.rollback_snapshot_id);
+
+        undo_rollback(&data_dir, &res.rollback_snapshot_id, &NoWowChecker).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(old1.join("SavedVariables/ElvUI.lua")).unwrap(),
+            "ElvDB = { a = 1 }"
+        );
+        assert_eq!(
+            std::fs::read_to_string(old2.join("macros-cache.txt")).unwrap(),
+            "MACRO 1"
+        );
+    }
+
+    #[test]
+    fn cleanup_characters_rejects_traversal_and_blocks_while_wow_running() {
+        let dir = tempdir().unwrap();
+        let wow_root = dir.path().join("wow");
+        let data_dir = dir.path().join("data");
+        let acc = wow_root.join("_retail_/WTF/Account/999#1");
+        std::fs::create_dir_all(acc.join("Aggramar/OldAlt")).unwrap();
+
+        // WoW running guard
+        let err_wow = cleanup_characters(
+            &wow_root,
+            "_retail_",
+            "999#1",
+            &[("Aggramar".into(), "OldAlt".into())],
+            None,
+            &data_dir,
+            &RunningWowChecker,
+        )
+        .unwrap_err();
+        assert!(matches!(err_wow, VaultError::WowRunning(_)));
+
+        // Path traversal rejected
+        let err_trav = cleanup_characters(
+            &wow_root,
+            "_retail_",
+            "999#1",
+            &[("..".into(), "Account".into())],
+            None,
+            &data_dir,
+            &NoWowChecker,
+        )
+        .unwrap_err();
+        assert!(matches!(err_trav, VaultError::Io(_)));
+
+        // SavedVariables rejected
+        let err_sv = cleanup_characters(
+            &wow_root,
+            "_retail_",
+            "999#1",
+            &[("SavedVariables".into(), "ElvUI.lua".into())],
+            None,
+            &data_dir,
+            &NoWowChecker,
+        )
+        .unwrap_err();
+        assert!(matches!(err_sv, VaultError::Io(_)));
+
+        // Applied template entries cleanup helper
+        let mut applied = vec![
+            "Tarren Mill::Kybertop".to_string(),
+            "Aggramar::OldAlt".to_string(),
+            "OldAlt2 - Aggramar".to_string(),
+        ];
+        let removed = prune_applied_template_entries(
+            &mut applied,
+            &[
+                ("Aggramar".into(), "OldAlt".into()),
+                ("Aggramar".into(), "OldAlt2".into()),
+            ],
+        );
+        assert_eq!(removed, 2);
+        assert_eq!(applied, vec!["Tarren Mill::Kybertop".to_string()]);
     }
 }

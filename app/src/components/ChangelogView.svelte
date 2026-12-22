@@ -3,9 +3,23 @@
   import type { ChangelogRelease } from "../lib/types";
   import { getChangelog, openExternalUrl } from "../lib/api";
 
-  const CURRENT_VERSION = "0.3.8";
+  const CURRENT_VERSION = "0.3.9";
 
   const OFFLINE_FALLBACK: ChangelogRelease[] = [
+    {
+      tag_name: "v0.3.9",
+      version: "0.3.9",
+      name: "WTFVault v0.3.9",
+      published_at: "2026-12-22T09:35:00Z",
+      html_url: "https://github.com/Kybertop/WTFVault/releases/tag/v0.3.9",
+      body: [
+        "### Auto-Hide Inactive Characters & Interactive Character Cleanup",
+        "- **Auto-hide inactive (> 1 year) by default:** Account Overview now defaults to Active characters (<= 365 days, always keeping your Main Char Template visible) with live filter pills for **Active**, **Inactive >1y**, **Stale / Deleted**, and **All**, plus a quick banner showing how many old characters are hidden.",
+        "- **Interactive Clean Up Characters modal:** Click **Clean Up...** on any account to choose between **Delete Inactive** (> 1 year, > 180d, > 90d, or Unseen / Deleted) and **Keep Only Selected** (pick only the characters you play; every unchecked non-protected folder is removed).",
+        "- **Full safety built in:** Your configured Main Char Template is always protected, WoW Running locks destructive deletion, empty realm folders are cleaned automatically, and a full local **Rollback History** snapshot is saved before deleting anything.",
+        "- **Main Template auto-reapply:** Deleted characters are automatically cleared from template history so if you ever log into one again later, **Auto-apply to new chars** transfers settings from your Main Char Template automatically.",
+      ].join("\n"),
+    },
     {
       tag_name: "v0.3.8",
       version: "0.3.8",

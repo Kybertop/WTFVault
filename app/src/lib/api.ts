@@ -12,6 +12,7 @@ import type {
   CloudAccountSummary,
   CloudDeleteResult,
   CharCloneResult,
+  CharacterCleanupResult,
   GhostCleanupResult,
   ClearScope,
   ClearSettingsResult,
@@ -499,4 +500,12 @@ export async function getAuctionItemDetails(
 
 export async function toggleAuctionFavorite(key: string): Promise<string[]> {
   return invoke<string[]>("toggle_auction_favorite", { key });
+}
+
+export async function cleanupCharacters(
+  flavor: string,
+  accountId: string,
+  targets: Array<{ realm: string; name: string }>
+): Promise<CharacterCleanupResult> {
+  return invoke("cleanup_characters_cmd", { flavor, accountId, targets });
 }

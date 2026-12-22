@@ -15,6 +15,7 @@
     setMainCharacterTemplate,
   } from "../lib/api";
   import { classColor, formatBytes, formatGold } from "../lib/format";
+  import CharacterCleanupModal from "./CharacterCleanupModal.svelte";
 
   let {
     account,
@@ -47,16 +48,17 @@
   } = $props();
 
   type CharSortKey = "realm" | "name" | "level" | "ilvl" | "gold" | "class" | "faction" | "inactive";
-  type GhostMode = "all" | "active" | "stale" | "unseen";
+  type GhostMode = "active" | "inactive_year" | "stale" | "all";
 
   let charQuery = $state("");
   let sortBy = $state<CharSortKey>("realm");
   let groupByRealm = $state(true);
   let realmFilter = $state<string>("all");
-  let ghostMode = $state<GhostMode>("all");
+  let ghostMode = $state<GhostMode>("active");
   let staleThresholdDays = $state<number>(180);
   let selectedGhosts = $state<Record<string, boolean>>({});
   let showDeleteConfirm = $state(false);
+  let showCleanupModal = $state(false);
 
   // Copy Character Settings Modal state
   let showCopyModal = $state(false);
@@ -77,10 +79,27 @@
     return !c.seen_by_addon && !c.class_file;
   }
 
+  function isInactiveOverYear(c: CharacterSummary): boolean {
+    if (isMainTemplateChar(c)) return false;
+    if (c.days_inactive !== null) return c.days_inactive > 365;
+    return !c.seen_by_addon;
+  }
+
   function isStaleChar(c: CharacterSummary): boolean {
-    if (c.seen_by_addon) return false;
+    if (isMainTemplateChar(c)) return false;
+    if (c.seen_by_addon && (c.days_inactive ?? 0) < staleThresholdDays) return false;
     return isUnseenChar(c) || (c.days_inactive ?? 9999) >= staleThresholdDays;
   }
+
+  let activeCharCount = $derived(
+    account ? account.characters.filter((c) => !isInactiveOverYear(c)).length : 0
+  );
+  let inactiveOverYearCount = $derived(
+    account ? account.characters.filter((c) => isInactiveOverYear(c)).length : 0
+  );
+  let staleCharCount = $derived(
+    account ? account.characters.filter((c) => isStaleChar(c)).length : 0
+  );
 
   function sortChars(list: CharacterSummary[]): CharacterSummary[] {
     return [...list].sort((a, b) => {
@@ -100,9 +119,9 @@
       ? sortChars(
           account.characters.filter((c) => {
             if (realmFilter !== "all" && c.realm !== realmFilter) return false;
-            if (ghostMode === "active" && !c.seen_by_addon && (c.days_inactive ?? 9999) >= staleThresholdDays) return false;
+            if (ghostMode === "active" && isInactiveOverYear(c)) return false;
+            if (ghostMode === "inactive_year" && !isInactiveOverYear(c)) return false;
             if (ghostMode === "stale" && !isStaleChar(c)) return false;
-            if (ghostMode === "unseen" && !isUnseenChar(c)) return false;
             if (charQuery.trim()) {
               const q = charQuery.trim().toLowerCase();
               const hay = [c.name, c.realm, c.class_file ?? "", c.spec_name ?? "", c.guild_name ?? "", c.zone_name ?? ""]
@@ -420,22 +439,28 @@
 
           <div class="flex rounded-md bg-[#161920] border border-white/[0.06] p-0.5 text-[11.5px]">
             <button
-              onclick={() => (ghostMode = "all")}
-              class="px-2.5 py-1 rounded {ghostMode === 'all' ? 'bg-[#1D212B] text-[#EDEFF5]' : 'text-[#8E95A5]'}"
+              onclick={() => (ghostMode = "active")}
+              class="px-2.5 py-1 rounded {ghostMode === 'active' ? 'bg-[#1D212B] text-[#EDEFF5] font-medium' : 'text-[#8E95A5]'}"
             >
-              All ({account.characters.length})
+              Active ({activeCharCount})
             </button>
             <button
-              onclick={() => (ghostMode = "active")}
-              class="px-2.5 py-1 rounded {ghostMode === 'active' ? 'bg-[#1D212B] text-[#EDEFF5]' : 'text-[#8E95A5]'}"
+              onclick={() => (ghostMode = "inactive_year")}
+              class="px-2.5 py-1 rounded {ghostMode === 'inactive_year' ? 'bg-[#E5A93B]/15 text-[#E5A93B] font-medium' : 'text-[#8E95A5]'}"
             >
-              Active
+              Inactive &gt;1y ({inactiveOverYearCount})
             </button>
             <button
               onclick={() => (ghostMode = "stale")}
-              class="px-2.5 py-1 rounded {ghostMode === 'stale' ? 'bg-[#E55353]/20 text-[#E55353]' : 'text-[#8E95A5]'}"
+              class="px-2.5 py-1 rounded {ghostMode === 'stale' ? 'bg-[#E55353]/20 text-[#E55353] font-medium' : 'text-[#8E95A5]'}"
             >
-              Stale / Deleted
+              Stale / Deleted ({staleCharCount})
+            </button>
+            <button
+              onclick={() => (ghostMode = "all")}
+              class="px-2.5 py-1 rounded {ghostMode === 'all' ? 'bg-[#1D212B] text-[#EDEFF5] font-medium' : 'text-[#8E95A5]'}"
+            >
+              All ({account.characters.length})
             </button>
           </div>
 
@@ -498,8 +523,39 @@
               Copy Settings...
             </button>
           {/if}
+          {#if account.characters.length > 0}
+            <button
+              disabled={copyBusy}
+              onclick={() => (showCleanupModal = true)}
+              class="px-3 py-1 rounded-md bg-[#E55353]/12 hover:bg-[#E55353]/20 border border-[#E55353]/30 text-[#E55353] font-medium disabled:opacity-50"
+            >
+              Clean Up...
+            </button>
+          {/if}
         </div>
       </div>
+
+      {#if ghostMode === "active" && inactiveOverYearCount > 0}
+        <div class="px-3.5 py-2 rounded-md bg-[#161920] border border-white/[0.06] flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-[#8E95A5]">
+          <span>
+            <strong class="text-[#EDEFF5] font-medium">{inactiveOverYearCount}</strong> character(s) inactive for more than 1 year are hidden from the main list.
+          </span>
+          <div class="flex items-center gap-2.5">
+            <button
+              onclick={() => (ghostMode = "inactive_year")}
+              class="text-[#5B8DEF] hover:underline font-medium"
+            >
+              Show Inactive
+            </button>
+            <button
+              onclick={() => (showCleanupModal = true)}
+              class="text-[#E55353] hover:underline font-medium"
+            >
+              Clean Up...
+            </button>
+          </div>
+        </div>
+      {/if}
 
       <!-- Ghost Cleanup Action Bar -->
       {#if ghostMode === "stale" || selectedGhostTargets.length > 0}
@@ -747,7 +803,34 @@
   </div>
 
   <!-- Ghost Delete Confirmation Modal -->
-  {#if showDeleteConfirm}
+  {#if showCleanupModal && account}
+  <CharacterCleanupModal
+    {account}
+    {mainCharTemplate}
+    {wowRunning}
+    onClose={() => (showCleanupModal = false)}
+    onCompleted={async (res) => {
+      showCleanupModal = false;
+      selectedGhosts = {};
+      if (onRefresh) await onRefresh();
+      copyBanner = {
+        tone: "emerald",
+        text:
+          "Deleted " +
+          res.deleted_count +
+          " character folder(s)" +
+          (res.removed_empty_realms > 0 ? " and " + res.removed_empty_realms + " empty realm(s)" : "") +
+          ", freed " +
+          formatBytes(res.bytes_freed) +
+          " (Rollback ID: " +
+          res.rollback_snapshot_id +
+          ").",
+      };
+    }}
+  />
+{/if}
+
+{#if showDeleteConfirm}
     <div class="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
       <div class="w-full max-w-[460px] rounded-xl bg-[#111318] border border-white/[0.08] shadow-2xl overflow-hidden">
         <div class="px-5 py-4 border-b border-white/[0.06]">

@@ -40,6 +40,16 @@ export interface GhostCleanupResult {
   rollback_dir: string;
 }
 
+export interface CharacterCleanupResult {
+  deleted_count: number;
+  skipped_protected: number;
+  removed_empty_realms: number;
+  bytes_freed: number;
+  rollback_snapshot_id: string;
+  rollback_dir: string;
+  deleted_keys: string[];
+}
+
 export interface MainCharacterRef {
   realm: string;
   character_name: string;
