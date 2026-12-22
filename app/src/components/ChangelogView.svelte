@@ -18,6 +18,7 @@
         "- **Interactive Clean Up Characters modal:** Click **Clean Up...** on any account to choose between **Delete Inactive** (> 1 year, > 180d, > 90d, or Unseen / Deleted) and **Keep Only Selected** (pick only the characters you play; every unchecked non-protected folder is removed).",
         "- **Full safety built in:** Your configured Main Char Template is always protected, WoW Running locks destructive deletion, empty realm folders are cleaned automatically, and a full local **Rollback History** snapshot is saved before deleting anything.",
         "- **Main Template auto-reapply:** Deleted characters are automatically cleared from template history so if you ever log into one again later, **Auto-apply to new chars** transfers settings from your Main Char Template automatically.",
+        "- **Missing character data hint:** Characters with no recorded addon/login data yet (no level, ilvl, gold, or last-seen timestamp) now display a subtle `No data yet - log in to populate` hint on Account Overview cards and `No data - log in first` in the Cleanup modal.",
       ].join("\n"),
     },
     {

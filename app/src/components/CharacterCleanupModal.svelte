@@ -56,6 +56,14 @@
     return !c.seen_by_addon && !c.class_file;
   }
 
+  function hasNoCharacterInfo(c: CharacterSummary): boolean {
+    const noLevel = c.level == null || c.level === 0;
+    const noIlvl = c.ilvl_equipped == null || c.ilvl_equipped === 0;
+    const noGold = c.money_copper == null || c.money_copper === 0;
+    const noLastSeen = c.last_seen_utc == null || c.last_seen_utc === 0;
+    return !c.seen_by_addon && noLevel && noIlvl && noGold && noLastSeen;
+  }
+
   function matchesInactiveRule(c: CharacterSummary, rule: InactiveRule): boolean {
     if (isProtectedMain(c)) return false;
     if (rule === "unseen") return isUnseen(c);
@@ -420,6 +428,14 @@
                           Lv {ch.level}
                         </span>
                       {/if}
+                      {#if hasNoCharacterInfo(ch)}
+                        <span
+                          class="text-[10px] px-1.5 py-0.5 rounded bg-[#E5A93B]/10 border border-[#E5A93B]/25 text-[#E5A93B]"
+                          title="Log in on this character with the WTFVault companion addon enabled to capture gold, level, ilvl, and last-played date."
+                        >
+                          No data - log in first
+                        </span>
+                      {/if}
                     </div>
                     <div class="text-[10.5px] text-[#5A6170] font-mono-code">
                       {ch.days_inactive !== null ? ch.days_inactive + "d inactive" : "Unseen"}
@@ -465,6 +481,14 @@
                     {#if ch.level}
                       <span class="text-[10.5px] font-mono-code px-1.5 py-0.2 rounded bg-white/[0.04] text-[#8E95A5]">
                         Lv {ch.level}
+                      </span>
+                    {/if}
+                    {#if hasNoCharacterInfo(ch)}
+                      <span
+                        class="text-[10px] px-1.5 py-0.5 rounded bg-[#E5A93B]/10 border border-[#E5A93B]/25 text-[#E5A93B]"
+                        title="Log in on this character with the WTFVault companion addon enabled to capture gold, level, ilvl, and last-played date."
+                      >
+                        No data - log in first
                       </span>
                     {/if}
                   </div>

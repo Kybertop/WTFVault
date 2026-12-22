@@ -79,6 +79,14 @@
     return !c.seen_by_addon && !c.class_file;
   }
 
+  function hasNoCharacterInfo(c: CharacterSummary): boolean {
+    const noLevel = c.level == null || c.level === 0;
+    const noIlvl = c.ilvl_equipped == null || c.ilvl_equipped === 0;
+    const noGold = c.money_copper == null || c.money_copper === 0;
+    const noLastSeen = c.last_seen_utc == null || c.last_seen_utc === 0;
+    return !c.seen_by_addon && noLevel && noIlvl && noGold && noLastSeen;
+  }
+
   function isInactiveOverYear(c: CharacterSummary): boolean {
     if (isMainTemplateChar(c)) return false;
     if (c.days_inactive !== null) return c.days_inactive > 365;
@@ -650,6 +658,14 @@
                       </span>
                       <span class="text-[#5A6170] ml-auto">{formatBytes(ch.folder_bytes)}</span>
                     </div>
+                    {#if hasNoCharacterInfo(ch)}
+                      <div
+                        class="text-[10.5px] text-[#E5A93B]/85 leading-snug"
+                        title="Log in on this character with the WTFVault companion addon enabled to capture gold, level, ilvl, and last-played date."
+                      >
+                        No data yet - log in to populate
+                      </div>
+                    {/if}
 
                     <div class="pt-2 border-t border-white/[0.05] flex items-center justify-between gap-1.5 text-[11px]">
                       {#if onOpenArmory}
@@ -748,6 +764,14 @@
                 </span>
                 <span class="text-[#5A6170] ml-auto">{formatBytes(ch.folder_bytes)}</span>
               </div>
+              {#if hasNoCharacterInfo(ch)}
+                <div
+                  class="text-[10.5px] text-[#E5A93B]/85 leading-snug"
+                  title="Log in on this character with the WTFVault companion addon enabled to capture gold, level, ilvl, and last-played date."
+                >
+                  No data yet - log in to populate
+                </div>
+              {/if}
 
               <div class="pt-2 border-t border-white/[0.05] flex items-center justify-between gap-1.5 text-[11px]">
                 {#if onOpenArmory}
