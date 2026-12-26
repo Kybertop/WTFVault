@@ -21,15 +21,19 @@
 
 ---
 
+## Switching PCs
+
+See the [0.4.0 guide and release notes](CHANGELOG.md). Compare before launching WoW on another PC. Wait for the upload to finish before switching computers.
+
 ## Features
 
 - **Fast Bundled & Resumable Sync** — Packs `WTF/` & `SavedVariables` into compressed 8 MB `.tar.zst` chunks with checkpoint resume, unchanged-snapshot skipping, live progress bar (`%`, `MB/s`, ETA), and optional end-to-end encryption (`Argon2id` + `XChaCha20-Poly1305`).
 - **Simple Cloud Storage** — Built-in **MEGA** (20 GB free, email + password), **Google Drive**, or **Local Folder** sync. Credentials stay in Windows Credential Manager.
 - **Hybrid AddOns Sync** — Tracks public addons via lightweight manifest while backing up custom/local addons and custom media in full (or toggle Full Mirror).
-- **Zero-Loss Safety Guards** — WoW Process Lock (`Wow.exe`), Empty/Shrunk Account Guard, atomic staging swap, and 1-click automatic **Rollbacks** before every restore or cleanup.
+- **Sync safeguards** — WoW Process Lock (`Wow.exe`), Empty/Shrunk Account Guard, verified staging, and 1-click automatic **Rollbacks** before every restore or cleanup.
 - **Character Search & Ghost Cleanup** — Search hundreds of characters by name, realm, class, spec, guild, or zone, and safely remove stale/deleted character folders with automatic pre-delete rollback.
 - **Main Character Templates** — Clone per-character files, AceDB/ElvUI `profileKeys`, Edit Mode layouts, and talents to new alts.
-- **Companion WoW Addon (`v0.2.0`)** — Auto-installed and auto-updated for Retail Midnight (`## Interface: 120107`) to enrich character gold, ilvl, spec, faction, and addon metadata.
+- **Companion WoW Addon (`v0.2.4`)** — Auto-installed and auto-updated for Retail Midnight (`## Interface: 120107`) to enrich character gold, ilvl, spec, faction, and addon metadata.
 
 ---
 
@@ -38,7 +42,7 @@
 1. Go to [**Releases**](https://github.com/Kybertop/WTFVault/releases/latest).
 2. Download either:
    - **`WTFVault.exe`** — single standalone executable, run directly from anywhere, **or**
-   - **`WTFVault-v0.2.0-windows-x64-portable.zip`** — extract and run `WTFVault.exe`.
+   - **`WTFVault-v0.4.0-windows-x64-portable.zip`** — extract and run `WTFVault.exe`.
 3. Requires **Windows 10 / 11 (x64)** with Microsoft Edge WebView2 Runtime (pre-installed on Windows 10/11).
 
 All config, rollbacks, and sync state are stored cleanly in `%LOCALAPPDATA%\WTFVault`.
@@ -50,7 +54,7 @@ All config, rollbacks, and sync state are stored cleanly in `%LOCALAPPDATA%\WTFV
 1. **Launch `WTFVault.exe`** — your World of Warcraft installation is detected automatically and the companion addon is installed into `_retail_\Interface\AddOns\WTFVault`.
 2. **Connect Cloud** — sign in with **MEGA** (recommended), **Google Drive**, or pick a **Local Folder**.
 3. **Choose Main Account & Scope** — pick your main account and sync scope (`WTF + Hybrid AddOns`, `WTF Only`, or `Full Mirror`).
-4. **Backup / Restore** — click **Backup Now** on PC #1, then open `WTFVault.exe` on PC #2, sign into the same cloud, and click **Restore**.
+4. **Backup / Restore** — click **Backup Now** on PC #1, then open `WTFVault.exe` on PC #2, sign into the same cloud, and open **Cloud backups** and review the latest version.
 5. *(Optional)* In WoW, run `/wv setmain` on your main character to auto-apply your profile template to new characters.
 
 ---

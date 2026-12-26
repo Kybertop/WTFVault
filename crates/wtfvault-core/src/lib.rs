@@ -1,5 +1,4 @@
 pub mod armory;
-pub mod auction;
 pub mod cloud;
 pub mod config;
 pub mod error;
@@ -58,7 +57,7 @@ impl Default for BackupOptions {
         Self {
             mode: BackupMode::SettingsOnly,
             force_overwrite: false,
-            clean_replace: true,
+            clean_replace: false,
             prune_other_accounts: Vec::new(),
         }
     }
@@ -75,7 +74,10 @@ pub struct CloudAccountSummary {
     pub saved_vars_count: usize,
     pub total_uncompressed_bytes: u64,
     pub addon_count: usize,
+    pub addon_names: Vec<String>,
     pub exists_locally: bool,
+    pub latest_manifest_path: String,
+    pub history: Vec<SnapshotHistoryEntry>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -94,6 +96,7 @@ pub struct BackupPreview {
     pub account_id: String,
     pub conflict: Option<BackupConflictInfo>,
     pub guard_alert: Option<GuardAlert>,
+    pub reviewed_cloud_path: Option<String>,
     pub current_cloud_account: Option<CloudAccountSummary>,
     pub other_cloud_accounts: Vec<CloudAccountSummary>,
     pub default_include_addons: bool,
@@ -153,7 +156,10 @@ fn summarize_cloud_account(
         saved_vars_count: entry.saved_vars_count,
         total_uncompressed_bytes: entry.total_uncompressed_bytes,
         addon_count: entry.addon_names.len(),
+        addon_names: entry.addon_names.clone(),
         exists_locally,
+        latest_manifest_path: entry.latest_manifest_path.clone(),
+        history: entry.history.clone(),
     }
 }
 
@@ -238,6 +244,7 @@ pub async fn get_backup_preview(
         account_id: account_id.to_string(),
         conflict,
         guard_alert,
+        reviewed_cloud_path: current_cloud_account.as_ref().map(|a| a.latest_manifest_path.clone()),
         current_cloud_account,
         other_cloud_accounts,
         default_include_addons: config.backup_scope.addons_files,
@@ -257,6 +264,15 @@ async fn prune_orphaned_cloud_blobs(
     let mut referenced = BTreeSet::new();
 
     for (acc_key, entry) in &index.accounts {
+        for version in &entry.history {
+            if version.manifest_path == entry.latest_manifest_path { continue; }
+            let Ok(previous) = fetch_cloud_manifest(provider, &version.manifest_path).await else { return Ok(0) };
+            if previous.chunks.is_empty() {
+                referenced.extend(previous.files.values().map(|f| f.sha256.clone()));
+            } else {
+                referenced.extend(previous.chunks.iter().map(|c| c.sha256.clone()));
+            }
+        }
         let fetched_manifest;
         let manifest: &SnapshotManifest = if let Some(m) = known_manifests.get(acc_key) {
             m
@@ -341,17 +357,27 @@ pub async fn compare_account_with_cloud(
     let cloud_entry = index.as_ref().and_then(|idx| idx.accounts.get(&key));
     let cloud_manifest = match cloud_entry {
         Some(entry) => fetch_cloud_manifest(provider, &entry.latest_manifest_path)
-            .await
-            .ok(),
+            .await.map(Some)?,
         None => None,
     };
     let base_hash = config.base_manifest_hash(flavor, account_id);
-    Ok(compute_sync_diff(
+    let mut diff = compute_sync_diff(
         &built.manifest,
         cloud_entry,
         cloud_manifest.as_ref(),
         base_hash,
-    ))
+    );
+    // A portable restore deliberately preserves local GPU / monitor settings.
+    if let (Some(last), Some(base), Some(remote)) = (config.account_sync_states.get(&key), base_hash, cloud_entry) {
+        if last.last_snapshot_hash == diff.local_hash && last.provider == provider.display_name() {
+            diff.state = if base == remote.latest_manifest_hash || diff.local_hash == remote.latest_manifest_hash {
+                SyncState::InSync
+            } else {
+                SyncState::CloudAhead
+            };
+        }
+    }
+    Ok(diff)
 }
 
 pub async fn backup_account(
@@ -374,7 +400,7 @@ pub async fn backup_account(
         BackupOptions {
             mode: BackupMode::ConfigDefault,
             force_overwrite,
-            clean_replace: true,
+            clean_replace: false,
             prune_other_accounts: Vec::new(),
         },
         None,
@@ -405,7 +431,7 @@ pub async fn backup_account_with_progress(
         BackupOptions {
             mode: BackupMode::ConfigDefault,
             force_overwrite,
-            clean_replace: true,
+            clean_replace: false,
             prune_other_accounts: Vec::new(),
         },
         progress,
@@ -426,7 +452,10 @@ pub async fn backup_account_with_options(
     progress: Option<ProgressCallback>,
 ) -> Result<BackupResult> {
     let key = AppConfig::account_key(flavor, account_id);
-    let encrypted = config.e2ee_enabled && crypto.is_enabled();
+    if config.e2ee_enabled && !crypto.is_enabled() {
+        return Err(VaultError::Cloud("Unlock encryption before uploading.".into()));
+    }
+    let encrypted = config.e2ee_enabled;
 
     let mut effective_cfg = config.clone();
     match options.mode {
@@ -465,11 +494,15 @@ pub async fn backup_account_with_options(
     );
 
     let mut built = build_local_snapshot(wow_root, flavor, account_id, &effective_cfg, encrypted)?;
+    if built.manifest.files.is_empty() {
+        return Err(VaultError::EmptyAccountGuard("No files selected for backup.".into()));
+    }
     let mut index = provider
         .get_index()
         .await?
         .unwrap_or_else(CloudIndex::new);
 
+    let initial_accounts = serde_json::to_value(&index.accounts)?;
     let accounts_to_prune: Vec<String> = options
         .prune_other_accounts
         .iter()
@@ -524,8 +557,6 @@ pub async fn backup_account_with_options(
             });
         }
         if !options.force_overwrite {
-            let intentional_addons_drop =
-                options.mode == BackupMode::SettingsOnly && !cloud_entry.addon_names.is_empty();
             if built.manifest.saved_vars_count == 0 {
                 if let Some(alert) = evaluate_empty_account_guard(&built.manifest, cloud_entry) {
                     return Err(VaultError::EmptyAccountGuard(alert.reasons.join(" ")));
@@ -543,7 +574,7 @@ pub async fn backup_account_with_options(
                     cloud_entry.latest_manifest_hash, cloud_entry.source_machine_name
                 )));
             }
-            if !intentional_addons_drop {
+            {
                 if let Some(alert) = evaluate_empty_account_guard(&built.manifest, cloud_entry) {
                     return Err(VaultError::EmptyAccountGuard(alert.reasons.join(" ")));
                 }
@@ -571,7 +602,8 @@ pub async fn backup_account_with_options(
         },
     );
 
-    let (chunks_meta, chunks_data) = pack_bundle_chunks(&built.raw_files, crypto, CHUNK_SIZE)?;
+    let plain = CryptoConfig::none();
+    let (chunks_meta, chunks_data) = pack_bundle_chunks(&built.raw_files, if encrypted { crypto } else { &plain }, CHUNK_SIZE)?;
     let total_chunks = chunks_meta.len();
     let total_upload_bytes: u64 = chunks_meta.iter().map(|c| c.size_bytes).sum();
 
@@ -680,7 +712,7 @@ pub async fn backup_account_with_options(
 
     built.manifest.chunks = chunks_meta;
 
-    let ts = Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
+    let ts = format!("{}-{}", Utc::now().format("%Y%m%dT%H%M%SZ"), uuid::Uuid::new_v4());
     let manifest_path = format!("snapshots/{flavor}/{account_id}/{ts}.manifest.json.zst");
     let manifest_json = serde_json::to_vec(&built.manifest)?;
     let manifest_zst = compress_zstd(&manifest_json, 3)?;
@@ -708,16 +740,7 @@ pub async fn backup_account_with_options(
         h
     };
 
-    let addon_names: Vec<String> = if effective_cfg.backup_scope.addons_files {
-        built
-            .manifest
-            .addons_manifest
-            .iter()
-            .map(|a| a.folder_name.clone())
-            .collect()
-    } else {
-        Vec::new()
-    };
+    let addon_names = built.manifest.addons_manifest.iter().map(|a| a.folder_name.clone()).collect();
 
     let mut pruned_account_targets: Vec<(String, String)> = Vec::new();
     for prune_key in &accounts_to_prune {
@@ -745,7 +768,16 @@ pub async fn backup_account_with_options(
             history,
         },
     );
+    // Do not publish over another PC's changes during a long bundle upload.
+    let latest = provider.get_index().await?.unwrap_or_else(CloudIndex::new);
+    if serde_json::to_value(&latest.accounts)? != initial_accounts {
+        return Err(VaultError::Conflict("Cloud changed during upload. Compare again.".into()));
+    }
     provider.put_index(&index).await?;
+    let committed = provider.get_index().await?.ok_or_else(|| VaultError::Cloud("Missing cloud index after upload".into()))?;
+    if committed.accounts.get(&key).map(|a| &a.latest_manifest_path) != Some(&manifest_path) {
+        return Err(VaultError::Conflict("Could not verify cloud update. Compare again.".into()));
+    }
 
     // Post-commit cleanup: remove superseded manifests, pruned accounts' folders, and orphaned blobs.
     // Runs strictly AFTER the new snapshot and index.json are safely committed.
@@ -928,23 +960,24 @@ pub async fn restore_account_from_cloud_with_progress(
         },
     );
 
+    let cloud = provider.get_index().await?.ok_or_else(|| VaultError::Cloud("Missing cloud index".into()))?;
+    let entry = cloud.accounts.get(&key).ok_or_else(|| VaultError::AccountNotFound(key.clone()))?;
     let target_manifest_path = match manifest_path {
-        Some(p) => p.to_string(),
-        None => {
-            let index = provider
-                .get_index()
-                .await?
-                .ok_or_else(|| VaultError::Cloud("No cloud index found".into()))?;
-            index
-                .accounts
-                .get(&key)
-                .ok_or_else(|| VaultError::AccountNotFound(key.clone()))?
-                .latest_manifest_path
-                .clone()
-        }
+        Some(p) if p == entry.latest_manifest_path || entry.history.iter().any(|h| h.manifest_path == p) => p.to_string(),
+        Some(_) => return Err(VaultError::Conflict("Snapshot unavailable. Compare again.".into())),
+        None => entry.latest_manifest_path.clone(),
     };
 
     let manifest = fetch_cloud_manifest(provider, &target_manifest_path).await?;
+    let expected = if target_manifest_path == entry.latest_manifest_path {
+        &entry.latest_manifest_hash
+    } else {
+        &entry.history.iter().find(|h| h.manifest_path == target_manifest_path)
+            .ok_or_else(|| VaultError::Conflict("Unknown snapshot".into()))?.manifest_hash
+    };
+    if &manifest.manifest_hash != expected || manifest.account_id != account_id || manifest.flavor != flavor || manifest.compute_content_hash() != manifest.manifest_hash {
+        return Err(VaultError::Cloud("Cloud snapshot identity or checksum mismatch".into()));
+    }
     let receipt = restore_snapshot_with_progress(
         provider,
         &manifest,
@@ -958,8 +991,15 @@ pub async fn restore_account_from_cloud_with_progress(
     .await?;
     // Record cloud manifest hash as our base AND compute restored local hash so auto-sync never treats restored files as dirty
     let synced_hash = build_local_snapshot(wow_root, flavor, account_id, config, crypto.is_enabled())
-        .map(|b| b.manifest.manifest_hash)
-        .unwrap_or_else(|_| manifest.manifest_hash.clone());
+        ?.manifest.manifest_hash;
+    let seeded = config.applied_template_characters.entry(key.clone()).or_default();
+    for path in manifest.files.keys() {
+        let parts: Vec<_> = path.split('/').collect();
+        if parts.len() >= 6 && parts[1] == "Account" && parts[3] != "SavedVariables" {
+            let character = format!("{}::{}", parts[3], parts[4]);
+            if !seeded.contains(&character) { seeded.push(character); }
+        }
+    }
     config.set_base_manifest_hash(flavor, account_id, manifest.manifest_hash.clone());
     config.account_sync_states.insert(
         key,
@@ -969,7 +1009,7 @@ pub async fn restore_account_from_cloud_with_progress(
             last_snapshot_hash: synced_hash,
             last_total_bytes: manifest.total_uncompressed_bytes,
             last_file_count: manifest.files.len(),
-            provider: format!("{:?}", config.active_cloud_provider),
+            provider: provider.display_name().to_owned(),
         },
     );
     Ok(receipt)
@@ -982,6 +1022,12 @@ pub async fn push_portable_settings(
     config: &AppConfig,
 ) -> Result<()> {
     let portable = config.to_portable_settings();
+    if let Ok(bytes) = provider.get_manifest(PORTABLE_SETTINGS_PATH).await {
+        let remote: PortableVaultSettings = serde_json::from_slice(&bytes)?;
+        if remote.updated_utc > portable.updated_utc {
+            return Err(VaultError::Conflict("Cloud preferences changed. Refresh first.".into()));
+        }
+    }
     let bytes = serde_json::to_vec_pretty(&portable)?;
     provider.put_manifest(PORTABLE_SETTINGS_PATH, &bytes).await
 }

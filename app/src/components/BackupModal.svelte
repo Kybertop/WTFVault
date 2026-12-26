@@ -26,7 +26,6 @@
   let mode = $state<BackupMode>("settings_only");
   let confirmOverwrite = $state(false);
   let confirmGuard = $state(false);
-  let pruneKeys = $state<string[]>([]);
 
   let hasConflict = $derived(Boolean(preview?.conflict));
   let hasGuard = $derived(Boolean(preview?.guard_alert));
@@ -50,30 +49,14 @@
     }
   });
 
-  function togglePruneAccount(key: string) {
-    if (pruneKeys.includes(key)) {
-      pruneKeys = pruneKeys.filter((k) => k !== key);
-    } else {
-      pruneKeys = [...pruneKeys, key];
-    }
-  }
-
-  function toggleAllOtherAccounts() {
-    if (!preview) return;
-    if (pruneKeys.length === preview.other_cloud_accounts.length) {
-      pruneKeys = [];
-    } else {
-      pruneKeys = preview.other_cloud_accounts.map((a) => a.account_key);
-    }
-  }
-
   function submit() {
     if (!canSubmit) return;
     onStartBackup({
       mode,
+      reviewed_cloud_path: preview?.reviewed_cloud_path,
       force_overwrite: hasConflict || hasGuard,
-      clean_replace: true,
-      prune_other_accounts: pruneKeys,
+      clean_replace: false,
+      prune_other_accounts: [],
     });
   }
 </script>
@@ -189,7 +172,7 @@
                 </span>
               </div>
               <p class="text-[11.5px] text-[#8E95A5] leading-relaxed">
-                WTF settings, Config.wtf, keybinds, macros, and SavedVariables for this account only. Fast upload; removes old AddOn bundles from cloud.
+                WTF settings, Config.wtf, keybinds, macros, and SavedVariables for this account only. Includes a list of installed add-ons.
               </p>
               <div class="mt-2 font-mono-code text-[11px] text-[#8E95A5]">
                 {account.total_saved_vars_count} SavedVariables · {formatBytes(account.total_bytes)}
@@ -212,7 +195,7 @@
                 </span>
               </div>
               <p class="text-[11.5px] text-[#8E95A5] leading-relaxed">
-                Account settings PLUS a clean mirror of your current local Interface/AddOns. Old cloud AddOns are deleted automatically.
+                Account settings PLUS a clean mirror of your current local Interface/AddOns. Older versions stay in cloud history.
               </p>
               <div class="mt-2 font-mono-code text-[11px] text-[#8E95A5]">
                 +{preview.local_addons_count} AddOns · {formatBytes(preview.local_addons_bytes)}
@@ -221,85 +204,13 @@
           </div>
         </div>
 
-        <!-- Clean Mirror Info -->
-        <div class="px-3.5 py-2.5 rounded-md bg-[#161920] border border-white/[0.06] flex items-start gap-2.5 text-[11.5px] text-[#8E95A5]">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" class="text-[#34C77B] shrink-0 mt-0.5">
-            <path d="M9 12l2 2 4-4m6 2a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z" stroke-linecap="round" stroke-linejoin="round" />
-          </svg>
-          <span>
-            <strong class="text-[#EDEFF5] font-medium">Clean cloud replacement:</strong>
-            Only <span class="font-mono-code text-[#EDEFF5]">{account.account_id}</span> is backed up. Once the new snapshot is verified, superseded snapshots and old AddOn bundles are deleted from {cloudProviderLabel}.
-          </span>
-        </div>
-
-        <!-- Other Accounts in Cloud Cleanup -->
-        {#if preview.other_cloud_accounts.length > 0}
-          <div class="rounded-md bg-[#161920] border border-white/[0.06] overflow-hidden">
-            <div class="px-3.5 py-2.5 border-b border-white/[0.06] flex items-center justify-between">
-              <div>
-                <div class="text-[12px] font-semibold text-[#EDEFF5]">
-                  Other Accounts Stored in {cloudProviderLabel} ({preview.other_cloud_accounts.length})
-                </div>
-                <div class="text-[11px] text-[#8E95A5]">
-                  Check any old or unowned accounts to permanently delete them from cloud during this backup.
-                </div>
-              </div>
-              <button
-                type="button"
-                onclick={toggleAllOtherAccounts}
-                class="text-[11px] font-medium text-[#5B8DEF] hover:underline shrink-0"
-              >
-                {pruneKeys.length === preview.other_cloud_accounts.length ? "Uncheck all" : "Select all"}
-              </button>
-            </div>
-            <div class="divide-y divide-white/[0.05] max-h-40 overflow-y-auto">
-              {#each preview.other_cloud_accounts as other}
-                <label class="px-3.5 py-2 flex items-center justify-between gap-3 hover:bg-white/[0.02] cursor-pointer select-none">
-                  <div class="flex items-center gap-2.5 min-w-0">
-                    <input
-                      type="checkbox"
-                      checked={pruneKeys.includes(other.account_key)}
-                      onchange={() => togglePruneAccount(other.account_key)}
-                      class="accent-[#E55353]"
-                    />
-                    <div class="min-w-0">
-                      <div class="flex items-center gap-2">
-                        <span class="font-mono-code text-[12px] text-[#EDEFF5] truncate">
-                          {other.nickname ? other.nickname + " (" + other.account_id + ")" : other.account_id}
-                        </span>
-                        <span class="text-[10.5px] font-mono-code px-1.5 py-0.5 rounded bg-white/[0.05] text-[#8E95A5]">
-                          {other.flavor}
-                        </span>
-                        {#if !other.exists_locally}
-                          <span class="text-[10px] px-1.5 py-0.5 rounded bg-[#E5A93B]/10 text-[#E5A93B] border border-[#E5A93B]/25">
-                            Not on this PC
-                          </span>
-                        {/if}
-                      </div>
-                      <div class="text-[11px] text-[#8E95A5]">
-                        From {other.source_machine_name} · {formatTimestamp(other.last_updated_utc)} · {formatBytes(other.total_uncompressed_bytes)}
-                      </div>
-                    </div>
-                  </div>
-                  {#if pruneKeys.includes(other.account_key)}
-                    <span class="text-[10.5px] font-medium text-[#E55353] shrink-0">Will delete</span>
-                  {/if}
-                </label>
-              {/each}
-            </div>
-          </div>
-        {/if}
       {/if}
     </div>
 
     <!-- Footer -->
     <div class="px-5 py-3.5 border-t border-white/[0.06] bg-[#0B0C0F]/60 flex items-center justify-between gap-3">
       <div class="text-[11px] text-[#8E95A5]">
-        {#if pruneKeys.length > 0}
-          <span class="text-[#E55353]">{pruneKeys.length} old cloud account(s) selected for deletion</span>
-        {:else}
-          Safe commit: old files are deleted only after upload succeeds
-        {/if}
+        Up to 20 versions are listed in Cloud backups.
       </div>
       <div class="flex items-center gap-2">
         <button

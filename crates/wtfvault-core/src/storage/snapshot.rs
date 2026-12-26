@@ -232,7 +232,8 @@ pub fn build_local_snapshot(
 
     // 2. Account WTF tree (excluding .lua.bak and cache.md5)
     let mut saved_vars_count = 0usize;
-    for entry in WalkDir::new(&account_dir).into_iter().filter_map(|e| e.ok()) {
+    for entry in WalkDir::new(&account_dir).into_iter() {
+        let entry = entry.map_err(std::io::Error::from)?;
         let path = entry.path();
         if !path.is_file() || is_excluded_wtf_file(path) {
             continue;
@@ -300,8 +301,9 @@ pub fn build_local_snapshot(
             for entry in WalkDir::new(&folder_path)
                 .into_iter()
                 .filter_entry(|e| e.file_name().to_str() != Some(".git"))
-                .filter_map(|e| e.ok())
+
             {
+        let entry = entry.map_err(std::io::Error::from)?;
                 let p = entry.path();
                 if p.is_file() {
                     add_file(&flavor_root, p, kind, &mut files, &mut raw_files)?;
@@ -311,7 +313,8 @@ pub fn build_local_snapshot(
     }
 
     for media_dir in &addons_scan.custom_media_paths {
-        for entry in WalkDir::new(media_dir).into_iter().filter_map(|e| e.ok()) {
+        for entry in WalkDir::new(media_dir).into_iter() {
+        let entry = entry.map_err(std::io::Error::from)?;
             let p = entry.path();
             if p.is_file() {
                 add_file(

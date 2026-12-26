@@ -1,4 +1,4 @@
-use crate::daemon::{show_popout, PopoutPayload, QueuedRestore};
+use crate::daemon::{show_popout, PopoutPayload};
 use crate::AppState;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -24,8 +24,8 @@ use wtfvault_core::wow::addons::{scan_addons_dir, AddOnsScanResult};
 use wtfvault_core::storage::bundle::SyncProgress;
 use wtfvault_core::updater::{check_latest_release, download_and_verify_update, fetch_changelog, ChangelogRelease, UpdateInfo, UpdateProgress};
 use wtfvault_core::wow::char_clone::{
-    cleanup_characters, copy_character_settings, delete_ghost_characters,
-    prune_applied_template_entries, CharCloneResult, CharacterCleanupResult, GhostCleanupResult,
+    cleanup_characters, copy_character_settings,
+    prune_applied_template_entries, CharCloneResult, CharacterCleanupResult,
 };
 use wtfvault_core::wow::discovery::{
     discover_accounts, discover_flavors, discover_wow_installations, AccountSummary,
@@ -38,7 +38,7 @@ use wtfvault_core::{
     CloudAccountSummary, CloudDeleteResult,
 };
 
-pub const EMBEDDED_ADDON_VERSION: &str = "0.2.2";
+pub const EMBEDDED_ADDON_VERSION: &str = "0.2.4";
 
 pub const ADDON_FILES: &[(&str, &str)] = &[
     ("WTFVault.toc", include_str!("../../../addon/WTFVault/WTFVault.toc")),
@@ -68,7 +68,8 @@ pub fn ensure_companion_addon_for_root(wow_root: &std::path::Path) -> Vec<PathBu
             .join("WTFVault");
         let toc_path = addon_dir.join("WTFVault.toc");
         let needs_install = match std::fs::read_to_string(&toc_path) {
-            Ok(txt) => !txt.contains(&format!("Version: {EMBEDDED_ADDON_VERSION}")),
+            Ok(txt) => !txt.contains(&format!("Version: {EMBEDDED_ADDON_VERSION}"))
+                || ADDON_FILES.iter().any(|(name, _)| !addon_dir.join(name).is_file()),
             Err(_) => true,
         };
         if needs_install {
@@ -141,6 +142,7 @@ fn map_err<E: std::fmt::Display>(e: E) -> String {
 
 #[tauri::command]
 pub async fn get_app_state(state: State<'_, Arc<AppState>>) -> Result<AppBootstrapState, String> {
+    let _operation = state.operation.lock().await;
     let (mut cfg, pass, _) = state.snapshot_context().await;
     let detected_installations = discover_wow_installations(cfg.wow_root.as_deref());
     let detected_wow_roots: Vec<PathBuf> = detected_installations
@@ -151,10 +153,10 @@ pub async fn get_app_state(state: State<'_, Arc<AppState>>) -> Result<AppBootstr
     if cfg.wow_root.is_none() {
         if let Some(first) = detected_wow_roots.first() {
             cfg.wow_root = Some(first.clone());
-            state.save_config(cfg.clone()).await;
+            state.save_config(cfg.clone()).await?;
         }
     }
-    if cfg.auto_install_addon {
+    if cfg.auto_install_addon && SysinfoProcessChecker.running_wow_process().is_none() {
         if let Some(root) = cfg.wow_root.as_deref() {
             let _ = ensure_companion_addon_for_root(root);
         }
@@ -213,6 +215,7 @@ pub async fn set_active_cloud_provider(
     state: State<'_, Arc<AppState>>,
     provider: String,
 ) -> Result<AppConfig, String> {
+    let _operation = state.operation.lock().await;
     let kind = match provider.as_str() {
         "mega" => CloudProviderKind::Mega,
         "google_drive" => CloudProviderKind::GoogleDrive,
@@ -221,7 +224,7 @@ pub async fn set_active_cloud_provider(
     };
     let mut cfg = state.config.lock().await.clone();
     cfg.active_cloud_provider = kind;
-    state.save_config(cfg.clone()).await;
+    state.save_config(cfg.clone()).await?;
     Ok(cfg)
 }
 
@@ -232,6 +235,7 @@ pub async fn mega_login(
     password: String,
     mfa_code: Option<String>,
 ) -> Result<AuthStatus, String> {
+    let _operation = state.operation.lock().await;
     let auth = state
         .mega_provider
         .login(&email, &password, mfa_code.as_deref())
@@ -240,12 +244,13 @@ pub async fn mega_login(
     let mut cfg = state.config.lock().await.clone();
     cfg.active_cloud_provider = CloudProviderKind::Mega;
     let _ = pull_portable_settings(&state.mega_provider, &mut cfg).await;
-    state.save_config(cfg).await;
+    state.save_config(cfg).await?;
     Ok(auth)
 }
 
 #[tauri::command]
 pub async fn mega_logout(state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    let _operation = state.operation.lock().await;
     state.mega_provider.logout().await.map_err(map_err)
 }
 
@@ -262,6 +267,9 @@ pub async fn install_companion_addon(
     wow_root: PathBuf,
     flavor: String,
 ) -> Result<PathBuf, String> {
+    if let Some(name) = SysinfoProcessChecker.running_wow_process() {
+        return Err(format!("Close {name} before installing the companion."));
+    }
     let addon_dir = wow_root
         .join(&flavor)
         .join("Interface")
@@ -276,6 +284,7 @@ pub async fn install_companion_addon(
 
 #[tauri::command]
 pub async fn open_external_url(app: AppHandle, url: String) -> Result<(), String> {
+    if !url.starts_with("https://") { return Err("Only HTTPS links are supported".into()); }
     app.opener()
         .open_url(&url, None::<&str>)
         .map_err(map_err)
@@ -286,8 +295,14 @@ pub async fn update_settings(
     state: State<'_, Arc<AppState>>,
     patch: SettingsPatch,
 ) -> Result<AppConfig, String> {
+    let _operation = state.operation.lock().await;
     let mut cfg = state.config.lock().await.clone();
     if let Some(v) = patch.wow_root {
+        if cfg.wow_root.as_ref() != Some(&v) {
+            cfg.account_sync_states.clear();
+            cfg.base_manifest_hashes.clear();
+            cfg.applied_template_characters.clear();
+        }
         cfg.wow_root = Some(v);
     }
     if let Some(v) = patch.onboarding_completed {
@@ -343,7 +358,7 @@ pub async fn update_settings(
         cfg.google_drive = v;
     }
     cfg.settings_updated_utc = Some(chrono::Utc::now());
-    state.save_config(cfg.clone()).await;
+    state.save_config(cfg.clone()).await?;
     spawn_push_portable_settings(state.inner().clone(), cfg.clone());
     Ok(cfg)
 }
@@ -371,10 +386,11 @@ pub async fn rename_account(
     account_id: String,
     nickname: String,
 ) -> Result<AppConfig, String> {
+    let _operation = state.operation.lock().await;
     let mut cfg = state.config.lock().await.clone();
     cfg.set_nickname(&flavor, &account_id, nickname);
     cfg.settings_updated_utc = Some(chrono::Utc::now());
-    state.save_config(cfg.clone()).await;
+    state.save_config(cfg.clone()).await?;
     spawn_push_portable_settings(state.inner().clone(), cfg.clone());
     Ok(cfg)
 }
@@ -438,6 +454,7 @@ pub async fn clear_addon_settings_cmd(
     rel_path: String,
     scope: ClearScope,
 ) -> Result<ClearSettingsResult, String> {
+    let _operation = state.operation.lock().await;
     if let Some(proc_name) = SysinfoProcessChecker.running_wow_process() {
         return Err(format!(
             "Cannot clear addon settings while {proc_name} is running."
@@ -511,6 +528,7 @@ pub async fn delete_cloud_account_cmd(
     flavor: String,
     account_id: String,
 ) -> Result<CloudDeleteResult, String> {
+    let _operation = state.operation.lock().await;
     let mut cfg = state.config.lock().await.clone();
     let provider = state.resolve_provider(&cfg)?;
     let res = delete_cloud_account(provider.as_ref(), &flavor, &account_id)
@@ -519,7 +537,7 @@ pub async fn delete_cloud_account_cmd(
     let key = AppConfig::account_key(&flavor, &account_id);
     cfg.account_sync_states.remove(&key);
     cfg.base_manifest_hashes.remove(&key);
-    state.save_config(cfg).await;
+    state.save_config(cfg).await?;
     Ok(res)
 }
 
@@ -530,7 +548,9 @@ pub async fn run_backup(
     flavor: String,
     account_id: String,
     options: BackupOptions,
+    reviewed_cloud_path: Option<String>,
 ) -> Result<BackupResult, String> {
+    let _operation = state.operation.lock().await;
     let (mut cfg, pass, data_dir) = state.snapshot_context().await;
     let wow_root = cfg
         .wow_root
@@ -544,6 +564,16 @@ pub async fn run_backup(
     let progress_cb = Arc::new(move |p: SyncProgress| {
         let _ = app_emit.emit("sync-progress", &p);
     });
+    if let Some(name) = SysinfoProcessChecker.running_wow_process() {
+        return Err(format!("Close {name} before uploading."));
+    }
+    if options.force_overwrite {
+        let current = provider.get_index().await.map_err(map_err)?
+            .and_then(|idx| idx.accounts.get(&AppConfig::account_key(&flavor, &account_id)).map(|e| e.latest_manifest_path.clone()));
+        if current.is_none() || current != reviewed_cloud_path {
+            return Err("Cloud changed. Review the backup again.".into());
+        }
+    }
     let res = backup_account_with_options(
         provider.as_ref(),
         &wow_root,
@@ -558,7 +588,7 @@ pub async fn run_backup(
     .await;
     match res {
         Ok(ok) => {
-            state.save_config(cfg).await;
+            state.save_config(cfg).await?;
             Ok(ok)
         }
         Err(e) => Err(e.to_string()),
@@ -574,44 +604,15 @@ pub async fn run_restore(
     manifest_path: Option<String>,
     options: RestoreOptions,
     queue_if_wow_running: bool,
+    reviewed_local: Option<String>,
+    reviewed_cloud: Option<String>,
 ) -> Result<Option<RollbackReceipt>, String> {
+    let _operation = state.operation.lock().await;
     let checker = SysinfoProcessChecker;
-    let acc_key = AppConfig::account_key(&flavor, &account_id);
-    if !options.force_while_wow_running {
-    if let Some(proc_name) = checker.running_wow_process() {
-        if queue_if_wow_running {
-            state
-                .set_queued_restore(QueuedRestore {
-                    flavor,
-                    account_id,
-                    manifest_path,
-                    options,
-                })
-                .await;
-            let _ = app.emit(
-                "sync-progress",
-                &SyncProgress {
-                    account_key: acc_key,
-                    operation: "restore".into(),
-                    phase: "queued".into(),
-                    percent: 0.0,
-                    completed_bytes: 0,
-                    total_bytes: 0,
-                    completed_items: 0,
-                    total_items: 0,
-                    speed_bytes_per_sec: 0,
-                    eta_seconds: None,
-                    message: format!("Queued - waiting for World of Warcraft ({proc_name}) to close..."),
-                },
-            );
-            return Ok(None);
-        }
-        return Err(format!(
-            "WoW is currently running ({proc_name}). Close WoW, queue restore, or enable force restore."
-        ));
+    let _ = queue_if_wow_running;
+    if let Some(name) = checker.running_wow_process() {
+        return Err(format!("Close {name}, then compare again."));
     }
-    }
-
     let (mut cfg, pass, data_dir) = state.snapshot_context().await;
     let wow_root = cfg
         .wow_root
@@ -625,6 +626,14 @@ pub async fn run_restore(
     let progress_cb = Arc::new(move |p: SyncProgress| {
         let _ = app_emit.emit("sync-progress", &p);
     });
+    if let Some(local) = reviewed_local {
+        let diff = compare_account_with_cloud(provider.as_ref(), &wow_root, &flavor, &account_id, &cfg).await.map_err(map_err)?;
+        if local != diff.local_hash || reviewed_cloud != diff.cloud_hash {
+            return Err("Files changed since review. Compare again.".into());
+        }
+    } else if manifest_path.is_none() {
+        return Err("Compare before restoring.".into());
+    }
     let res = restore_account_from_cloud_with_progress(
         provider.as_ref(),
         &wow_root,
@@ -641,7 +650,7 @@ pub async fn run_restore(
     .await;
     match res {
         Ok(receipt) => {
-            state.save_config(cfg).await;
+            state.save_config(cfg).await?;
             Ok(Some(receipt))
         }
         Err(e) => {
@@ -649,7 +658,7 @@ pub async fn run_restore(
             let _ = app.emit(
                 "sync-progress",
                 &SyncProgress {
-                    account_key: acc_key,
+                    account_key: AppConfig::account_key(&flavor, &account_id),
                     operation: "restore".into(),
                     phase: "error".into(),
                     percent: 0.0,
@@ -679,6 +688,7 @@ pub async fn undo_rollback_cmd(
     state: State<'_, Arc<AppState>>,
     rollback_id: String,
 ) -> Result<RollbackReceipt, String> {
+    let _operation = state.operation.lock().await;
     undo_rollback(&state.data_dir, &rollback_id, &SysinfoProcessChecker).map_err(map_err)
 }
 
@@ -687,6 +697,7 @@ pub async fn google_drive_login(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> Result<AuthStatus, String> {
+    let _operation = state.operation.lock().await;
     let mut cfg = state.config.lock().await.clone();
     let provider = GoogleDriveProvider::new(cfg.google_drive.clone());
     let app_opener = app.clone();
@@ -700,7 +711,7 @@ pub async fn google_drive_login(
         .await
         .map_err(map_err)?;
     cfg.active_cloud_provider = CloudProviderKind::GoogleDrive;
-    state.save_config(cfg).await;
+    state.save_config(cfg).await?;
     Ok(AuthStatus {
         connected: true,
         account_email: tokens.email,
@@ -742,10 +753,11 @@ pub async fn set_main_account(
     state: State<'_, Arc<AppState>>,
     key: Option<String>,
 ) -> Result<AppConfig, String> {
+    let _operation = state.operation.lock().await;
     let mut cfg = state.config.lock().await.clone();
     cfg.main_account_key = key.filter(|k| !k.trim().is_empty());
     cfg.settings_updated_utc = Some(chrono::Utc::now());
-    state.save_config(cfg.clone()).await;
+    state.save_config(cfg.clone()).await?;
     spawn_push_portable_settings(state.inner().clone(), cfg.clone());
     Ok(cfg)
 }
@@ -759,8 +771,32 @@ pub async fn set_main_character_template(
     character_name: String,
     auto_apply: bool,
 ) -> Result<AppConfig, String> {
+    let _operation = state.operation.lock().await;
     let mut cfg = state.config.lock().await.clone();
     let acc_key = AppConfig::account_key(&flavor, &account_id);
+    if let Some(name) = SysinfoProcessChecker.running_wow_process() {
+        return Err(format!("Close {name} before changing the template."));
+    }
+    let root = cfg.wow_root.as_ref().ok_or("Select a WoW installation first")?;
+    let account = discover_accounts(root, &flavor, &cfg).map_err(map_err)?.into_iter()
+        .find(|a| a.account_id == account_id).ok_or("Account not found")?;
+    if !character_name.is_empty() && !account.characters.iter().any(|ch| ch.name == character_name && ch.realm == realm) {
+        return Err("Select an existing main character.".into());
+    }
+    let db = root.join(&flavor).join("WTF/Account").join(&account_id).join("SavedVariables/WTFVault.lua");
+    let existing = match std::fs::read_to_string(&db) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e.to_string()),
+    };
+    let mut keys = String::new();
+    for ch in &account.characters {
+        keys.push_str(&format!("[{}] = true, ", serde_json::to_string(&format!("{} - {}", ch.name, ch.realm)).map_err(map_err)?));
+    }
+    let key = if character_name.is_empty() { String::new() } else { format!("{character_name} - {realm}") };
+    let pending = format!("\nWTFVaultPendingMain = {{ key = {}, enabled = {}, existing = {{ {} }} }}\n",
+        serde_json::to_string(&key).map_err(map_err)?, auto_apply && !key.is_empty(), keys);
+    atomic_write_bytes(&db, format!("{existing}{pending}").as_bytes()).map_err(map_err)?;
     if character_name.trim().is_empty() {
         cfg.main_character_per_account.remove(&acc_key);
     } else {
@@ -788,7 +824,7 @@ pub async fn set_main_character_template(
         }
     }
     cfg.settings_updated_utc = Some(chrono::Utc::now());
-    state.save_config(cfg.clone()).await;
+    state.save_config(cfg.clone()).await?;
     spawn_push_portable_settings(state.inner().clone(), cfg.clone());
     Ok(cfg)
 }
@@ -803,6 +839,7 @@ pub async fn copy_character_settings_cmd(
     target_realm: String,
     target_char: String,
 ) -> Result<CharCloneResult, String> {
+    let _operation = state.operation.lock().await;
     let (mut cfg, _, data_dir) = state.snapshot_context().await;
     let wow_root = cfg
         .wow_root
@@ -826,7 +863,7 @@ pub async fn copy_character_settings_cmd(
     let entry = cfg.applied_template_characters.entry(acc_key).or_default();
     if !entry.contains(&ck) {
         entry.push(ck);
-        state.save_config(cfg).await;
+        state.save_config(cfg).await?;
     }
     Ok(res)
 }
@@ -837,37 +874,6 @@ pub struct GhostCharTarget {
     pub name: String,
 }
 
-#[tauri::command]
-pub async fn delete_ghost_characters_cmd(
-    state: State<'_, Arc<AppState>>,
-    flavor: String,
-    account_id: String,
-    targets: Vec<GhostCharTarget>,
-) -> Result<GhostCleanupResult, String> {
-    let (cfg, _, data_dir) = state.snapshot_context().await;
-    let wow_root = cfg
-        .wow_root
-        .clone()
-        .ok_or_else(|| "WoW installation path is not configured".to_string())?;
-    let pairs: Vec<(String, String)> = targets.into_iter().map(|t| (t.realm, t.name)).collect();
-    let res = delete_ghost_characters(
-        &wow_root,
-        &flavor,
-        &account_id,
-        &pairs,
-        &data_dir.join("rollbacks"),
-        &SysinfoProcessChecker,
-    )
-    .map_err(map_err)?;
-    let mut cfg_mut = state.config.lock().await.clone();
-    let acc_key = AppConfig::account_key(&flavor, &account_id);
-    if let Some(applied) = cfg_mut.applied_template_characters.get_mut(&acc_key) {
-        if prune_applied_template_entries(applied, &pairs) > 0 {
-            state.save_config(cfg_mut).await;
-        }
-    }
-    Ok(res)
-}
 
 #[tauri::command]
 pub async fn cleanup_characters_cmd(
@@ -876,6 +882,7 @@ pub async fn cleanup_characters_cmd(
     account_id: String,
     targets: Vec<GhostCharTarget>,
 ) -> Result<CharacterCleanupResult, String> {
+    let _operation = state.operation.lock().await;
     let (mut cfg, _, data_dir) = state.snapshot_context().await;
     let wow_root = cfg
         .wow_root
@@ -905,7 +912,7 @@ pub async fn cleanup_characters_cmd(
         .collect();
     if let Some(applied) = cfg.applied_template_characters.get_mut(&acc_key) {
         if prune_applied_template_entries(applied, &deleted_pairs) > 0 {
-            state.save_config(cfg).await;
+            state.save_config(cfg).await?;
         }
     }
     Ok(res)
@@ -1008,6 +1015,8 @@ pub async fn get_changelog() -> Result<Vec<ChangelogRelease>, String> {
 
 fn spawn_push_portable_settings(state: Arc<AppState>, cfg: AppConfig) {
     tauri::async_runtime::spawn(async move {
+        let _operation = state.operation.lock().await;
+        if state.config.lock().await.settings_updated_utc != cfg.settings_updated_utc { return; }
         if let Ok(provider) = state.resolve_provider(&cfg) {
             if matches!(provider.auth_status().await, Ok(s) if s.connected) {
                 let _ = push_portable_settings(provider.as_ref(), &cfg).await;
@@ -1018,6 +1027,7 @@ fn spawn_push_portable_settings(state: Arc<AppState>, cfg: AppConfig) {
 
 #[tauri::command]
 pub async fn sync_cloud_settings(state: State<'_, Arc<AppState>>) -> Result<bool, String> {
+    let _operation = state.operation.lock().await;
     let mut cfg = state.config.lock().await.clone();
     let Ok(provider) = state.resolve_provider(&cfg) else {
         return Ok(false);
@@ -1029,7 +1039,7 @@ pub async fn sync_cloud_settings(state: State<'_, Arc<AppState>>) -> Result<bool
         .await
         .map_err(map_err)?;
     if merged {
-        state.save_config(cfg).await;
+        state.save_config(cfg).await?;
     }
     Ok(merged)
 }
@@ -1086,107 +1096,4 @@ pub async fn check_character_name_realms_cmd(
         },
     )
     .await
-}
-
-#[tauri::command]
-pub async fn get_auction_status(
-    state: State<'_, Arc<AppState>>,
-    region: String,
-) -> Result<wtfvault_core::auction::types::AuctionStatus, String> {
-    let reg = wtfvault_core::auction::types::AuctionRegion::from_str_lossy(&region);
-    Ok(state.auction.get_status(reg).await)
-}
-
-#[tauri::command]
-pub async fn save_blizzard_api_credentials(
-    state: State<'_, Arc<AppState>>,
-    client_id: String,
-    client_secret: String,
-) -> Result<wtfvault_core::auction::types::BlizzardApiStatus, String> {
-    state
-        .auction
-        .save_credentials(&client_id, &client_secret)
-        .await
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub async fn clear_blizzard_api_credentials(
-    state: State<'_, Arc<AppState>>,
-) -> Result<wtfvault_core::auction::types::BlizzardApiStatus, String> {
-    state
-        .auction
-        .clear_credentials()
-        .await
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub async fn sync_auction_region(
-    app: AppHandle,
-    state: State<'_, Arc<AppState>>,
-    region: String,
-    force: Option<bool>,
-) -> Result<wtfvault_core::auction::types::AuctionStatus, String> {
-    let reg = wtfvault_core::auction::types::AuctionRegion::from_str_lossy(&region);
-    let app_c = app.clone();
-    let cb = Arc::new(move |prog: wtfvault_core::auction::types::AuctionSyncProgress| {
-        let _ = app_c.emit("auction-sync-progress", &prog);
-    });
-    state
-        .auction
-        .sync_region(reg, force.unwrap_or(false), cb)
-        .await
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub async fn search_auction_items(
-    state: State<'_, Arc<AppState>>,
-    query: wtfvault_core::auction::types::AuctionSearchQuery,
-) -> Result<wtfvault_core::auction::types::AuctionSearchResponse, String> {
-    let favs: std::collections::HashSet<String> = {
-        let cfg = state.config.lock().await;
-        cfg.auction_favorites.iter().cloned().collect()
-    };
-    state
-        .auction
-        .search(&query, &favs)
-        .await
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub async fn get_auction_item_details(
-    state: State<'_, Arc<AppState>>,
-    region: String,
-    key: String,
-) -> Result<wtfvault_core::auction::types::ItemAuctionDetails, String> {
-    let reg = wtfvault_core::auction::types::AuctionRegion::from_str_lossy(&region);
-    let favs: std::collections::HashSet<String> = {
-        let cfg = state.config.lock().await;
-        cfg.auction_favorites.iter().cloned().collect()
-    };
-    state
-        .auction
-        .get_item_details(reg, &key, &favs)
-        .await
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub async fn toggle_auction_favorite(
-    state: State<'_, Arc<AppState>>,
-    key: String,
-) -> Result<Vec<String>, String> {
-    let mut cfg = state.config.lock().await.clone();
-    if let Some(pos) = cfg.auction_favorites.iter().position(|k| k == &key) {
-        cfg.auction_favorites.remove(pos);
-    } else {
-        cfg.auction_favorites.push(key);
-    }
-    cfg.settings_updated_utc = Some(chrono::Utc::now());
-    state.save_config(cfg.clone()).await;
-    spawn_push_portable_settings(state.inner().clone(), cfg.clone());
-    Ok(cfg.auction_favorites)
 }

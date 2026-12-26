@@ -3,23 +3,20 @@ mod model_proxy;
 mod daemon;
 mod tray;
 
-use daemon::QueuedRestore;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tauri::{RunEvent, WindowEvent};
 use tokio::sync::Mutex;
-use wtfvault_core::auction::AuctionEngine;
 use wtfvault_core::cloud::{CloudProvider, GoogleDriveProvider, LocalDirProvider, MegaProvider};
 use wtfvault_core::config::{default_data_dir, AppConfig, CloudProviderKind};
 
 pub struct AppState {
     pub data_dir: PathBuf,
     pub config_path: PathBuf,
+    pub operation: Mutex<()>,
     pub config: Mutex<AppConfig>,
     pub mega_provider: MegaProvider,
     pub e2ee_passphrase: Mutex<Option<String>>,
-    pub queued_restore: Mutex<Option<QueuedRestore>>,
-    pub auction: Arc<AuctionEngine>,
 }
 
 impl AppState {
@@ -27,15 +24,13 @@ impl AppState {
         let data_dir = default_data_dir();
         let config_path = data_dir.join("config.json");
         let config = AppConfig::load_or_default(&config_path).unwrap_or_default();
-        let auction = Arc::new(AuctionEngine::new(data_dir.clone()));
         Self {
             data_dir,
             config_path,
             config: Mutex::new(config),
             mega_provider: MegaProvider::new(),
             e2ee_passphrase: Mutex::new(None),
-            queued_restore: Mutex::new(None),
-            auction,
+            operation: Mutex::new(()),
         }
     }
 
@@ -62,18 +57,12 @@ impl AppState {
         (cfg, pass, self.data_dir.clone())
     }
 
-    pub async fn save_config(&self, cfg: AppConfig) {
-        let _ = cfg.save(&self.config_path);
+    pub async fn save_config(&self, cfg: AppConfig) -> Result<(), String> {
+        cfg.save(&self.config_path).map_err(|e| format!("Could not save local sync state: {e}"))?;
         *self.config.lock().await = cfg;
+        Ok(())
     }
 
-    pub async fn set_queued_restore(&self, queued: QueuedRestore) {
-        *self.queued_restore.lock().await = Some(queued);
-    }
-
-    pub async fn take_queued_restore(&self) -> Option<QueuedRestore> {
-        self.queued_restore.lock().await.take()
-    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -103,7 +92,6 @@ pub fn run() {
             commands::set_main_account,
             commands::set_main_character_template,
             commands::copy_character_settings_cmd,
-            commands::delete_ghost_characters_cmd,
             commands::cleanup_characters_cmd,
             commands::mega_login,
             commands::mega_logout,
@@ -132,26 +120,10 @@ pub fn run() {
             commands::get_armory_profile,
             commands::list_wow_realms,
             commands::check_character_name_realms_cmd,
-            commands::get_auction_status,
-            commands::save_blizzard_api_credentials,
-            commands::clear_blizzard_api_credentials,
-            commands::sync_auction_region,
-            commands::search_auction_items,
-            commands::get_auction_item_details,
-            commands::toggle_auction_favorite,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
             tray::setup_tray(&handle)?;
-            let st_init = app_state.clone();
-            tauri::async_runtime::spawn(async move {
-                let cfg = st_init.config.lock().await.clone();
-                if cfg.auto_install_addon {
-                    if let Some(root) = cfg.wow_root.as_deref() {
-                        let _ = commands::ensure_companion_addon_for_root(root);
-                    }
-                }
-            });
             daemon::start_background_daemon(handle, app_state.clone());
             Ok(())
         })

@@ -21,7 +21,7 @@ pub fn show_or_recreate_main_window(app: &AppHandle) {
 
 pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let open_item = MenuItem::with_id(app, "open", "Open WTFVault", true, None::<&str>)?;
-    let sync_item = MenuItem::with_id(app, "sync_now", "Sync All Accounts Now", true, None::<&str>)?;
+    let sync_item = MenuItem::with_id(app, "sync_now", "Compare selected account", true, None::<&str>)?;
     let quit_item = MenuItem::with_id(app, "quit", "Quit WTFVault", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open_item, &sync_item, &quit_item])?;
 
@@ -31,6 +31,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         .on_menu_event(|app, event| match event.id.as_ref() {
             "open" => show_or_recreate_main_window(app),
             "sync_now" => {
+                show_or_recreate_main_window(app);
                 let _ = app.emit("tray-sync-requested", ());
             }
             "quit" => {

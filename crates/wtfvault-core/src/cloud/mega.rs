@@ -302,8 +302,8 @@ impl MegaProvider {
     ) -> Result<()> {
         let parent_handle = Self::ensure_folder_segments(sess, dirs).await?;
 
-        if overwrite {
-            let old_handles: Vec<String> = sess
+        let old_handles: Vec<String> = if overwrite {
+            sess
                 .nodes
                 .get_node_by_handle(&parent_handle)
                 .map(|p| {
@@ -314,13 +314,8 @@ impl MegaProvider {
                         .map(|n| n.handle().to_string())
                         .collect()
                 })
-                .unwrap_or_default();
-            for h in old_handles {
-                if let Some(old) = sess.nodes.get_node_by_handle(&h) {
-                    let _ = sess.client.delete_node(old).await;
-                }
-            }
-        }
+                .unwrap_or_default()
+        } else { Vec::new() };
 
         let cursor = Cursor::new(data.to_vec());
         {
@@ -339,6 +334,35 @@ impl MegaProvider {
             .fetch_own_nodes()
             .await
             .map_err(|e| VaultError::Cloud(format!("MEGA refresh nodes failed: {e}")))?;
+        // Keep the previous index until the replacement is visible and verified.
+        if overwrite {
+            let parent = sess.nodes.get_node_by_handle(&parent_handle)
+                .ok_or_else(|| VaultError::Cloud("MEGA parent missing".into()))?;
+            let candidates: Vec<_> = parent.children().iter()
+                .filter_map(|h| sess.nodes.get_node_by_handle(h))
+                .filter(|n| n.name() == file_name && !old_handles.iter().any(|h| h == n.handle()))
+                .collect();
+            if candidates.len() != 1 {
+                return Err(VaultError::Conflict("Concurrent MEGA uploads. Check cloud versions.".into()));
+            }
+            let mut out = Cursor::new(Vec::new());
+            sess.client.download_node(candidates[0], &mut out).await
+                .map_err(|e| VaultError::Cloud(format!("MEGA verification failed: {e}")))?;
+            if out.into_inner() != data {
+                return Err(VaultError::Cloud("MEGA verification mismatch".into()));
+            }
+            for h in old_handles {
+                if let Some(old) = sess.nodes.get_node_by_handle(&h) {
+                    sess.client.delete_node(old).await.map_err(|e| VaultError::Cloud(e.to_string()))?;
+                }
+            }
+            Self::refresh(sess).await?;
+        }
+        Ok(())
+    }
+
+    async fn refresh(sess: &mut MegaSession) -> Result<()> {
+        sess.nodes = sess.client.fetch_own_nodes().await.map_err(|e| VaultError::Cloud(e.to_string()))?;
         Ok(())
     }
 
@@ -413,6 +437,16 @@ impl CloudProvider for MegaProvider {
         let mut guard = self.session.lock().await;
         let sess = Self::ensure_session_locked(&mut guard).await?;
         let dirs = vec![ROOT_FOLDER_NAME.to_string()];
+        Self::refresh(sess).await?;
+        let mut parent = sess.nodes.cloud_drive().ok_or_else(|| VaultError::Cloud("Missing MEGA root".into()))?;
+        for name in [ROOT_FOLDER_NAME, "index.json"] {
+            let mut nodes = parent.children().iter().filter_map(|h| sess.nodes.get_node_by_handle(h)).filter(|n| n.name() == name);
+            let Some(found) = nodes.next() else { return Ok(None) };
+            if nodes.next().is_some() {
+                return Err(VaultError::Conflict(format!("Multiple MEGA copies of {name}. Sync paused.")));
+            }
+            parent = found;
+        }
         let Some(bytes) = Self::download_bytes(sess, &dirs, "index.json").await? else {
             return Ok(None);
         };
@@ -473,6 +507,7 @@ impl CloudProvider for MegaProvider {
         let (dirs, file_name) = mega_manifest_segments(path);
         let mut guard = self.session.lock().await;
         let sess = Self::ensure_session_locked(&mut guard).await?;
+        if path == crate::PORTABLE_SETTINGS_PATH { Self::refresh(sess).await?; }
         Self::download_bytes(sess, &dirs, &file_name)
             .await?
             .ok_or_else(|| VaultError::Cloud(format!("MEGA manifest missing: {path}")))

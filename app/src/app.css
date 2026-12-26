@@ -78,3 +78,14 @@ body,
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(255, 255, 255, 0.18);
 }
+
+.vault-card, [role="dialog"] { overflow-wrap: anywhere; }
+button:focus-visible, summary:focus-visible { outline: 2px solid #80abff; outline-offset: 2px; }
+@media (prefers-reduced-motion: no-preference) {
+  .vault-card, [role="dialog"] { animation: vault-enter 160ms ease-out; }
+  button { transition: background-color 140ms, color 140ms, border-color 140ms; }
+  @keyframes vault-enter { from { opacity: 0; transform: translateY(3px); } }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
+}

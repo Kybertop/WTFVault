@@ -13,12 +13,13 @@
     onSelectPath: (path: string[]) => void;
   } = $props();
 
-  let expanded = $state(depth < 1);
+  let manual = $state<boolean | undefined>(undefined);
+  let expanded = $derived(manual ?? depth < 1);
   let isExpandable = $derived(node.kind === "table" && node.children.length > 0);
 
   function toggle() {
     onSelectPath(node.path);
-    if (isExpandable) expanded = !expanded;
+    if (isExpandable) manual = !expanded;
   }
 </script>
 

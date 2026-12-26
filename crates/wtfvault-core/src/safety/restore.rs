@@ -102,14 +102,19 @@ pub async fn restore_snapshot_with_progress(
     options: &RestoreOptions,
     progress: Option<ProgressCallback>,
 ) -> Result<RollbackReceipt> {
-    // Guard 2: Block while WoW is running unless force_while_wow_running is explicitly enabled
-    let wow_was_running = process_checker.running_wow_process().is_some();
-    if let Some(proc_name) = process_checker.running_wow_process() {
-        if !options.force_while_wow_running {
-            return Err(VaultError::WowRunning(proc_name));
+    if let Some(name) = process_checker.running_wow_process() {
+        return Err(VaultError::WowRunning(name));
+    }
+    let valid = |s: &str| !s.is_empty() && s != "." && !s.ends_with(['.', ' ']) && !s.contains([':', '/', '\\', '\0']);
+    if !valid(&manifest.flavor) || !valid(&manifest.account_id) {
+        return Err(VaultError::Cloud("Invalid account path".into()));
+    }
+    let prefix = format!("WTF/Account/{}/", manifest.account_id);
+    for rel in manifest.files.keys() {
+        if !rel.split('/').all(valid) || !(rel.starts_with(&prefix) || rel == "WTF/Config.wtf" || rel.starts_with("Interface/")) {
+            return Err(VaultError::Cloud(format!("Unexpected snapshot file: {rel}")));
         }
     }
-
     let flavor_root = wow_root.join(&manifest.flavor);
     let job_id = uuid::Uuid::new_v4().to_string();
     let staging_dir = data_dir.join("staging").join(&job_id);
@@ -305,7 +310,7 @@ pub async fn restore_snapshot_with_progress(
     // Step 3: Snapshot current local files into rollbacks/<ts>_<account>
     let ts = Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
     let safe_acc = manifest.account_id.replace(['#', '/', '\\', ':'], "_");
-    let rollback_id = format!("{ts}_{safe_acc}");
+    let rollback_id = format!("{ts}_{safe_acc}_{job_id}");
     let rollbacks_root = data_dir.join("rollbacks");
     let backup_dir = rollbacks_root.join(&rollback_id);
     let backup_files_dir = backup_dir.join("files");
@@ -319,9 +324,8 @@ pub async fn restore_snapshot_with_progress(
             if let Some(parent) = dst.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            if std::fs::copy(&live_path, &dst).is_ok() {
-                backed_up_files.push(rel_path.clone());
-            }
+            std::fs::copy(&live_path, &dst)?;
+            backed_up_files.push(rel_path.clone());
         }
     }
 
@@ -342,9 +346,22 @@ pub async fn restore_snapshot_with_progress(
         },
     );
 
+    if let Some(name) = process_checker.running_wow_process() {
+        return Err(VaultError::WowRunning(name));
+    }
+    // Persist recovery information before the first live file changes.
+    let pending = RollbackReceipt {
+        rollback_id: rollback_id.clone(), created_utc: Utc::now(),
+        flavor: manifest.flavor.clone(), account_id: manifest.account_id.clone(),
+        source_manifest_hash: manifest.manifest_hash.clone(), target_flavor_root: flavor_root.clone(),
+        backup_dir: backup_dir.clone(), restored_files: verified_files.keys().cloned().collect(),
+        backed_up_files: backed_up_files.clone(), skipped_locked_files: vec![],
+    };
+    atomic_write_bytes(&backup_dir.join("receipt.json"), &serde_json::to_vec_pretty(&pending)?)?;
+
     // Step 4: Apply staged files atomically (with Config.wtf split & optional sync CVar handoff)
     let mut restored_files = Vec::new();
-    let mut skipped_locked_files = Vec::new();
+    let skipped_locked_files = Vec::new();
     let mut pending_sync_cvars: Option<BTreeMap<String, String>> = None;
 
     for (rel_path, raw) in &verified_files {
@@ -373,9 +390,7 @@ pub async fn restore_snapshot_with_progress(
 
         match write_res {
             Ok(()) => restored_files.push(rel_path.clone()),
-            Err(_) if options.force_while_wow_running => {
-                skipped_locked_files.push(rel_path.clone());
-            }
+
             Err(e) => return Err(e),
         }
     }
@@ -425,7 +440,7 @@ pub async fn restore_snapshot_with_progress(
     let receipt_bytes = serde_json::to_vec_pretty(&receipt)?;
     atomic_write_bytes(&backup_dir.join("receipt.json"), &receipt_bytes)?;
     let _ = std::fs::remove_dir_all(&staging_dir);
-    let _ = prune_rollbacks(&rollbacks_root, options.rollback_retention);
+    let _ = prune_rollbacks(&rollbacks_root, options.rollback_retention.max(1));
 
     emit_restore_progress(
         &progress,
@@ -440,25 +455,7 @@ pub async fn restore_snapshot_with_progress(
             total_items: receipt.restored_files.len(),
             speed_bytes_per_sec: 0,
             eta_seconds: Some(0),
-            message: if !receipt.skipped_locked_files.is_empty() {
-                format!(
-                    "Restore finished: {} restored, {} locked file(s) skipped while WoW was open. Type /reload or restart WoW.",
-                    receipt.restored_files.len(),
-                    receipt.skipped_locked_files.len()
-                )
-            } else if wow_was_running {
-                format!(
-                    "Restore complete! {} files restored from {} while WoW was open. Type /reload or restart WoW.",
-                    receipt.restored_files.len(),
-                    source_pc
-                )
-            } else {
-                format!(
-                    "Restore complete! {} files restored from {}.",
-                    receipt.restored_files.len(),
-                    source_pc
-                )
-            },
+            message: format!("Restored {} files from {}.", receipt.restored_files.len(), source_pc),
         },
     );
 
@@ -505,6 +502,9 @@ pub fn undo_rollback(
         serde_json::from_str(&std::fs::read_to_string(&receipt_path)?)?;
     let files_dir = backup_dir.join("files");
 
+    if receipt.backed_up_files.iter().any(|rel| !rel_to_path(&files_dir, rel).is_file()) {
+        return Err(VaultError::Rollback("Incomplete rollback. No files changed.".into()));
+    }
     // Restore files that existed before the restore
     for rel in &receipt.backed_up_files {
         let src = rel_to_path(&files_dir, rel);
@@ -520,7 +520,7 @@ pub fn undo_rollback(
         if !receipt.backed_up_files.contains(rel) {
             let dst = rel_to_path(&receipt.target_flavor_root, rel);
             if dst.is_file() {
-                let _ = std::fs::remove_file(&dst);
+                std::fs::remove_file(&dst)?;
             }
         }
     }

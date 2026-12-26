@@ -1,6 +1,6 @@
 local ADDON_NAME, ns = ...
 
-local ADDON_VERSION = "0.2.3"
+local ADDON_VERSION = "0.2.4"
 local SCHEMA_VERSION = 2
 
 local SYNC_CVARS = {
@@ -107,6 +107,10 @@ function ns:ApplyMainTemplateOnFirstLogin()
 
     local currentKey = ns.GetCurrentProfileKey and ns:GetCurrentProfileKey() or ""
     local mainKey = WTFVaultDB.mainCharacterKey
+    if type(WTFVaultDB.existingProfiles) == "table" and WTFVaultDB.existingProfiles[currentKey] then
+        WTFVaultCharDB.initialized = true
+        return
+    end
     if type(mainKey) == "string" and mainKey ~= "" and mainKey ~= currentKey and WTFVaultDB.autoApplyMainTemplate ~= false then
         local appliedCount = 0
 
@@ -165,6 +169,9 @@ function ns:CaptureSnapshot(reason)
         lastCaptureReason = reason or "manual",
     }
 
+    if ns.GetCurrentProfileKey and ns:GetCurrentProfileKey() == WTFVaultDB.mainCharacterKey then
+        WTFVaultDB.mainEditModeLayoutName = GetActiveEditModeLayoutName()
+    end
     if ns.CollectCharacterMetadata then
         ns:CollectCharacterMetadata(nowUtc)
     end
@@ -217,6 +224,17 @@ eventFrame:RegisterEvent("EDIT_MODE_LAYOUTS_UPDATED")
 eventFrame:SetScript("OnEvent", function(_, event, arg1)
     if event == "ADDON_LOADED" and arg1 == ADDON_NAME then
         EnsureTables()
+        -- Desktop submits a one-time choice, scoped to this WoW account.
+        if type(WTFVaultPendingMain) == "table" then
+            local choice = WTFVaultPendingMain
+            if WTFVaultDB.mainCharacterKey ~= choice.key then
+                WTFVaultDB.mainEditModeLayoutName = nil
+            end
+            WTFVaultDB.mainCharacterKey = choice.key
+            WTFVaultDB.autoApplyMainTemplate = choice.enabled == true
+            WTFVaultDB.existingProfiles = choice.existing
+            WTFVaultPendingMain = nil
+        end
         if ns.RegisterSettingsPanel then
             ns:RegisterSettingsPanel()
         end

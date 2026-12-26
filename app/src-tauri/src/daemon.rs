@@ -6,14 +6,12 @@ use std::sync::Arc;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition};
 use wtfvault_core::safety::guards::{ProcessChecker, SysinfoProcessChecker};
-use wtfvault_core::safety::restore::RestoreOptions;
 use wtfvault_core::storage::crypto::CryptoConfig;
 use wtfvault_core::config::AppConfig;
 use wtfvault_core::wow::char_clone::copy_character_settings;
 use wtfvault_core::wow::discovery::{discover_accounts, discover_flavors};
-use wtfvault_core::storage::bundle::SyncProgress;
 use wtfvault_core::safety::conflict::SyncState;
-use wtfvault_core::{backup_account, compare_account_with_cloud, restore_account_from_cloud_with_progress};
+use wtfvault_core::{backup_account, compare_account_with_cloud};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SyncConfirmationPayload {
@@ -51,6 +49,8 @@ pub fn start_background_daemon(app: AppHandle, state: Arc<AppState>) {
         let checker = SysinfoProcessChecker;
         let mut was_wow_running = false;
         let mut ticks_since_sync: u64 = 0;
+        let mut startup = true;
+        let mut ready = std::collections::BTreeSet::new();
 
         loop {
             tokio::time::sleep(Duration::from_secs(10)).await;
@@ -63,103 +63,10 @@ pub fn start_background_daemon(app: AppHandle, state: Arc<AppState>) {
 
             if was_wow_running && !is_running {
                 tokio::time::sleep(Duration::from_secs(3)).await;
-                if let Some(queued) = state_loop.take_queued_restore().await {
-                    let (cfg_snapshot, passphrase, data_dir) = state_loop.snapshot_context().await;
-                    if let (Some(wow_root), Ok(provider)) = (
-                        cfg_snapshot.wow_root.clone(),
-                        state_loop.resolve_provider(&cfg_snapshot),
-                    ) {
-                        let crypto = passphrase
-                            .map(CryptoConfig::with_passphrase)
-                            .unwrap_or_else(CryptoConfig::none);
-                        let mut cfg_mut = cfg_snapshot;
-                        let acc_key = AppConfig::account_key(&queued.flavor, &queued.account_id);
-                        let _ = app_loop.emit(
-                            "sync-progress",
-                            &SyncProgress {
-                                account_key: acc_key.clone(),
-                                operation: "restore".into(),
-                                phase: "downloading".into(),
-                                percent: 2.0,
-                                completed_bytes: 0,
-                                total_bytes: 0,
-                                completed_items: 0,
-                                total_items: 0,
-                                speed_bytes_per_sec: 0,
-                                eta_seconds: None,
-                                message: "WoW closed - starting automatic download from cloud...".into(),
-                            },
-                        );
-                        let app_emit = app_loop.clone();
-                        let progress_cb = Arc::new(move |p: SyncProgress| {
-                            let _ = app_emit.emit("sync-progress", &p);
-                        });
-                        let res = restore_account_from_cloud_with_progress(
-                            provider.as_ref(),
-                            &wow_root,
-                            &queued.flavor,
-                            &queued.account_id,
-                            queued.manifest_path.as_deref(),
-                            &data_dir,
-                            &mut cfg_mut,
-                            &crypto,
-                            &checker,
-                            &queued.options,
-                            Some(progress_cb),
-                        )
-                        .await;
-                        match res {
-                            Ok(_) => {
-                                state_loop.save_config(cfg_mut).await;
-                                let _ = app_loop.emit("wtf-files-changed", ());
-                                show_popout(
-                                    &app_loop,
-                                    PopoutPayload {
-                                        severity: "success".into(),
-                                        title: "Queued restore completed".into(),
-                                        message: format!(
-                                            "Account {} restored cleanly after WoW exited.",
-                                            queued.account_id
-                                        ),
-                                        account_id: Some(queued.account_id),
-                                    },
-                                );
-                            }
-                            Err(e) => {
-                                let msg = e.to_string();
-                                let _ = app_loop.emit(
-                                    "sync-progress",
-                                    &SyncProgress {
-                                        account_key: acc_key,
-                                        operation: "restore".into(),
-                                        phase: "error".into(),
-                                        percent: 0.0,
-                                        completed_bytes: 0,
-                                        total_bytes: 0,
-                                        completed_items: 0,
-                                        total_items: 0,
-                                        speed_bytes_per_sec: 0,
-                                        eta_seconds: None,
-                                        message: msg.clone(),
-                                    },
-                                );
-                                show_popout(
-                                    &app_loop,
-                                    PopoutPayload {
-                                        severity: "error".into(),
-                                        title: "Queued restore failed".into(),
-                                        message: msg,
-                                        account_id: Some(queued.account_id),
-                                    },
-                                );
-                            }
-                        }
-                    }
-                } else {
-                    auto_apply_main_templates(&app_loop, &state_loop).await;
-                    run_auto_sync_cycle(&app_loop, &state_loop).await;
-                    ticks_since_sync = 0;
-                }
+                auto_apply_main_templates(&app_loop, &state_loop).await;
+                run_auto_sync_cycle(&app_loop, &state_loop, &mut ready, !startup).await;
+                startup = false;
+                ticks_since_sync = 0;
             }
 
             was_wow_running = is_running;
@@ -174,9 +81,10 @@ pub fn start_background_daemon(app: AppHandle, state: Arc<AppState>) {
                 }
             };
 
-            if !is_running && ticks_since_sync >= interval_secs {
+            if !is_running && (startup || ticks_since_sync >= interval_secs) {
+                startup = false;
                 ticks_since_sync = 0;
-                run_auto_sync_cycle(&app_loop, &state_loop).await;
+                run_auto_sync_cycle(&app_loop, &state_loop, &mut ready, false).await;
             }
         }
     });
@@ -238,8 +146,10 @@ pub fn start_background_daemon(app: AppHandle, state: Arc<AppState>) {
     });
 }
 
-async fn run_auto_sync_cycle(app: &AppHandle, state: &Arc<AppState>) {
+async fn run_auto_sync_cycle(app: &AppHandle, state: &Arc<AppState>, ready: &mut std::collections::BTreeSet<String>, after_game: bool) {
+    let _operation = state.operation.lock().await;
     let (mut cfg, passphrase, _) = state.snapshot_context().await;
+    if !cfg.auto_sync_enabled || !cfg.onboarding_completed || SysinfoProcessChecker.running_wow_process().is_some() { return; }
     let Some(wow_root) = cfg.wow_root.clone() else {
         return;
     };
@@ -253,7 +163,7 @@ async fn run_auto_sync_cycle(app: &AppHandle, state: &Arc<AppState>) {
         .map(CryptoConfig::with_passphrase)
         .unwrap_or_else(CryptoConfig::none);
 
-    let cloud_index = provider.get_index().await.ok().flatten();
+    let Ok(cloud_index) = provider.get_index().await else { return };
     for flavor in discover_flavors(&wow_root) {
         if let Ok(accounts) = discover_accounts(&wow_root, &flavor.id, &cfg) {
             for acc in accounts {
@@ -278,16 +188,23 @@ async fn run_auto_sync_cycle(app: &AppHandle, state: &Arc<AppState>) {
                     continue;
                 };
 
+                let revision = cloud_index.as_ref().and_then(|i| i.accounts.get(&acc_key)).map(|a| a.latest_manifest_path.clone());
+                let trusted = cfg.account_sync_states.get(&acc_key).is_some_and(|s|
+                    Some(&s.last_snapshot_id) == revision.as_ref() && s.provider == provider.display_name());
                 if diff.state == SyncState::InSync {
+                    if trusted { ready.insert(acc_key.clone()); }
                     continue;
                 }
 
                 // Never silently overwrite cloud if confirmation is required (default), if cloud is ahead/conflicting, or if guard fired
                 let must_confirm = cfg.auto_sync_require_confirmation
-                    || matches!(diff.state, SyncState::CloudAhead | SyncState::Conflict)
+                    || diff.state != SyncState::LocalAhead
+                    || !diff.removed_files.is_empty()
+                    || !trusted || !after_game || !ready.contains(&acc_key)
                     || diff.guard_alert.is_some();
 
                 if must_confirm {
+                    ready.remove(&acc_key);
                     let label = acc.nickname.as_deref().unwrap_or(&acc.account_id);
                     let state_str = match diff.state {
                         SyncState::CloudAhead => "cloud_ahead",
@@ -309,6 +226,12 @@ async fn run_auto_sync_cycle(app: &AppHandle, state: &Arc<AppState>) {
                             diff.local_saved_vars_count
                         ),
                     };
+                    if after_game && !cfg.quiet_popouts {
+                        show_popout(app, PopoutPayload {
+                            severity: "warning".into(), title: "Review sync".into(),
+                            message: summary.clone(), account_id: Some(acc.account_id.clone()),
+                        });
+                    }
                     let _ = app.emit(
                         "sync-confirmation-needed",
                         &SyncConfirmationPayload {
@@ -321,6 +244,7 @@ async fn run_auto_sync_cycle(app: &AppHandle, state: &Arc<AppState>) {
                     continue;
                 }
 
+                if SysinfoProcessChecker.running_wow_process().is_some() { break; }
                 match backup_account(
                     provider.as_ref(),
                     &wow_root,
@@ -347,23 +271,22 @@ async fn run_auto_sync_cycle(app: &AppHandle, state: &Arc<AppState>) {
                             },
                         );
                     }
+                    Err(e) => show_popout(app, PopoutPayload {
+                        severity: "error".into(), title: "Upload paused".into(),
+                        message: e.to_string(), account_id: Some(acc.account_id),
+                    }),
                     _ => {}
                 }
             }
         }
     }
-    state.save_config(cfg).await;
+    if let Err(e) = state.save_config(cfg).await { tracing::error!("{e}"); }
 }
 
-#[derive(Debug, Clone)]
-pub struct QueuedRestore {
-    pub flavor: String,
-    pub account_id: String,
-    pub manifest_path: Option<String>,
-    pub options: RestoreOptions,
-}
+
 
 async fn auto_apply_main_templates(app: &AppHandle, state: &Arc<AppState>) {
+    let _operation = state.operation.lock().await;
     let checker = SysinfoProcessChecker;
     if checker.running_wow_process().is_some() {
         return;
@@ -388,6 +311,13 @@ async fn auto_apply_main_templates(app: &AppHandle, state: &Arc<AppState>) {
         let Some(acc) = accounts.into_iter().find(|a| a.account_id == account_id) else {
             continue;
         };
+        // A template imported from another PC must never reset all existing alts.
+        if !cfg.applied_template_characters.contains_key(&acc_key) {
+            cfg.applied_template_characters.insert(acc_key.clone(), acc.characters.iter()
+                .map(|ch| format!("{}::{}", ch.realm, ch.name)).collect());
+            changed = true;
+            continue;
+        }
         for ch in acc.characters {
             if ch.realm.eq_ignore_ascii_case(&tmpl.realm)
                 && ch.name.eq_ignore_ascii_case(&tmpl.character_name)
@@ -438,6 +368,6 @@ async fn auto_apply_main_templates(app: &AppHandle, state: &Arc<AppState>) {
     }
 
     if changed {
-        state.save_config(cfg).await;
+        if let Err(e) = state.save_config(cfg).await { tracing::error!("{e}"); }
     }
 }

@@ -181,6 +181,12 @@ pub fn copy_character_settings(
     if let Some(proc_name) = process_checker.running_wow_process() {
         return Err(VaultError::WowRunning(proc_name));
     }
+    for component in [flavor, account_id, source_realm, source_char, target_realm, target_char] {
+        validate_single_component("character path", component)?;
+    }
+    if source_realm.eq_ignore_ascii_case("SavedVariables") || target_realm.eq_ignore_ascii_case("SavedVariables") {
+        return Err(VaultError::AccountNotFound("Invalid realm".into()));
+    }
     if source_realm.eq_ignore_ascii_case(target_realm)
         && source_char.eq_ignore_ascii_case(target_char)
     {
@@ -400,7 +406,7 @@ fn validate_single_component(label: &str, value: &str) -> Result<()> {
         || value.contains('/')
         || value.contains('\\')
         || value.contains(':')
-        || value.contains(' ')
+        || value.contains('\0')
     {
         return Err(VaultError::Io(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -516,7 +522,7 @@ pub fn cleanup_characters(
     // Step 1: Create a full Rollback History snapshot BEFORE deleting anything on disk.
     let ts = Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
     let safe_acc = account_id.replace(['#', '/', '\\', ':'], "_");
-    let rollback_id = format!("{ts}_{safe_acc}_char_cleanup");
+    let rollback_id = format!("{ts}_{safe_acc}_{}_char_cleanup", uuid::Uuid::new_v4());
     let backup_dir = data_dir.join("rollbacks").join(&rollback_id);
     let backup_files_dir = backup_dir.join("files");
     std::fs::create_dir_all(&backup_files_dir)?;
@@ -525,7 +531,8 @@ pub fn cleanup_characters(
     let mut bytes_freed: u64 = 0;
 
     for (_realm, _char_name, char_dir) in &validated {
-        for entry in WalkDir::new(char_dir).into_iter().filter_map(|e| e.ok()) {
+        for entry in WalkDir::new(char_dir) {
+            let entry = entry.map_err(std::io::Error::from)?;
             let p = entry.path();
             if p.is_file() {
                 let data = std::fs::read(p)?;
@@ -545,6 +552,34 @@ pub fn cleanup_characters(
         }
     }
 
+    // Only the companion's character records belong to this cleanup.
+    // Other add-ons' account-wide totals must survive the deletion.
+    use crate::lua_parser::parser::{format_lua_file, parse_saved_variables, LuaValue};
+    let companion_rel = format!("WTF/Account/{account_id}/SavedVariables/WTFVault.lua");
+    let companion = flavor_root.join(&companion_rel);
+    let mut rewritten = None;
+    if companion.is_file() {
+        let raw = std::fs::read_to_string(&companion)?;
+        let mut vars = parse_saved_variables(&raw)?;
+        let before = vars.clone();
+        let keys: Vec<_> = validated.iter().map(|(r,n,_)| (crate::wow::discovery::normalize_realm_key(r), n.to_lowercase())).collect();
+        if let Some(LuaValue::Table(db)) = vars.get_mut("WTFVaultDB") {
+            if let Some(LuaValue::Table(chars)) = db.map.get_mut("characters") {
+                chars.map.retain(|key, _| !key.rsplit_once('-').is_some_and(|(r,n)|
+                    keys.contains(&(crate::wow::discovery::normalize_realm_key(r),n.to_lowercase()))));
+            }
+        }
+        if vars != before {
+            let out = format_lua_file(&vars);
+            if parse_saved_variables(&out)? != vars {
+                return Err(VaultError::LuaParse("Cannot safely rewrite companion data".into()));
+            }
+            atomic_write_bytes(&backup_files_dir.join(&companion_rel), raw.as_bytes())?;
+            backed_up_files.push(companion_rel);
+            rewritten = Some(out);
+        }
+    }
+
     let receipt = RollbackReceipt {
         rollback_id: rollback_id.clone(),
         created_utc: Utc::now(),
@@ -560,6 +595,12 @@ pub fn cleanup_characters(
     let receipt_bytes = serde_json::to_vec_pretty(&receipt)?;
     atomic_write_bytes(&backup_dir.join("receipt.json"), &receipt_bytes)?;
 
+    if let Some(name) = process_checker.running_wow_process() {
+        return Err(VaultError::WowRunning(name));
+    }
+    if let Some(out) = rewritten {
+        atomic_write_bytes(&companion, out.as_bytes())?;
+    }
     // Step 2: Now that rollback snapshot is safely persisted, delete character folders & empty realms.
     let mut deleted_count = 0usize;
     let mut removed_empty_realms = 0usize;
@@ -712,6 +753,10 @@ ElvDB = {
         std::fs::write(old1.join("SavedVariables/ElvUI.lua"), "ElvDB = { a = 1 }").unwrap();
         std::fs::write(old2.join("macros-cache.txt"), "MACRO 1").unwrap();
 
+        let db = acc.join("SavedVariables/WTFVault.lua");
+        std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+        let original = r#"WTFVaultDB = { characters = { ["Aggramar-OldAlt1"] = {}, ["TarrenMill-Kybertop"] = {} }, accountCollections = { mountCount = 99 } }"#;
+        std::fs::write(&db, original).unwrap();
         let res = cleanup_characters(
             &wow_root,
             "_retail_",
@@ -728,6 +773,9 @@ ElvDB = {
         .unwrap();
 
         assert_eq!(res.deleted_count, 2);
+        let updated = std::fs::read_to_string(&db).unwrap();
+        assert!(!updated.contains("OldAlt1"));
+        assert!(updated.contains("Kybertop") && updated.contains("99"));
         assert_eq!(res.skipped_protected, 1);
         assert_eq!(res.removed_empty_realms, 1);
         assert!(res.bytes_freed >= 24);
@@ -742,6 +790,7 @@ ElvDB = {
         assert_eq!(rollbacks[0].rollback_id, res.rollback_snapshot_id);
 
         undo_rollback(&data_dir, &res.rollback_snapshot_id, &NoWowChecker).unwrap();
+        assert_eq!(std::fs::read_to_string(&db).unwrap(), original);
         assert_eq!(
             std::fs::read_to_string(old1.join("SavedVariables/ElvUI.lua")).unwrap(),
             "ElvDB = { a = 1 }"

@@ -324,8 +324,7 @@ impl AppConfig {
         self.backup_scope = remote.backup_scope.clone();
         self.addons_sync_mode = remote.addons_sync_mode;
         self.default_config_restore_mode = remote.default_config_restore_mode;
-        self.auto_sync_enabled = remote.auto_sync_enabled;
-        self.auto_sync_require_confirmation = remote.auto_sync_require_confirmation;
+        // Each PC opts into unattended uploads independently.
         if remote.sync_interval_minutes >= 5 {
             self.sync_interval_minutes = remote.sync_interval_minutes;
         }

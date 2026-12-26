@@ -103,7 +103,13 @@
       const script = document.createElement("script");
       script.src = contentPath + "viewer/viewer.min.js";
       script.async = true;
+      const deadline = setTimeout(() => {
+        script.remove();
+        scriptLoadPromise = null;
+        reject(new Error("3D viewer timed out"));
+      }, 12000);
       script.onload = () => {
+        clearTimeout(deadline);
         if (typeof (window as any).ZamModelViewer === "function") {
           resolve();
         } else {
@@ -112,6 +118,7 @@
         }
       };
       script.onerror = () => {
+        clearTimeout(deadline);
         scriptLoadPromise = null;
         reject(new Error("Could not load ZamModelViewer script via zam proxy"));
       };
@@ -166,7 +173,7 @@
       let defaultOptions: { optionId: number; choiceId: number }[] = [];
       try {
         const custRes = await fetch(
-          contentPath + "meta/charactercustomization/" + cfg.chr_model_id + ".json"
+          contentPath + "meta/charactercustomization/" + cfg.chr_model_id + ".json", { signal: AbortSignal.timeout(8000) }
         );
         if (custRes.ok) {
           const custData = await custRes.json();
@@ -200,6 +207,9 @@
       });
 
       viewerInstance = viewer;
+      containerEl.querySelector("canvas")?.addEventListener("webglcontextlost", () => {
+        if (token === initToken) error3d = "3D rendering interrupted";
+      }, { once: true });
 
       resizeObserver = new ResizeObserver(() => {
         if (!containerEl || !viewerInstance?.renderer?.resize) return;
@@ -277,10 +287,8 @@
   }
 
   function retry3D() {
+    error3d = null;
     viewMode = "3d";
-    if (config) {
-      init3DViewer(config);
-    }
   }
 
   $effect(() => {
@@ -290,6 +298,7 @@
     if (mode === "3d" && cfg && el) {
       init3DViewer(cfg);
     } else {
+      initToken++;
       destroyViewer();
       loading3d = false;
     }

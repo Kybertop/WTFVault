@@ -34,6 +34,7 @@
   import Titlebar from "./components/Titlebar.svelte";
   import Sidebar, { type NavView } from "./components/Sidebar.svelte";
   import AccountOverview from "./components/AccountOverview.svelte";
+  import CloudHistory from "./components/CloudHistory.svelte";
   import AddonsView from "./components/AddonsView.svelte";
   import SettingsTreeBrowser from "./components/SettingsTreeBrowser.svelte";
   import SyncModal from "./components/SyncModal.svelte";
@@ -43,7 +44,6 @@
   import ChangelogView from "./components/ChangelogView.svelte";
   import ArmoryModal from "./components/ArmoryModal.svelte";
   import NameCheckView from "./components/NameCheckView.svelte";
-  import AuctionView from "./components/AuctionView.svelte";
   import PopoutView from "./components/PopoutView.svelte";
   import OnboardingWizard from "./components/OnboardingWizard.svelte";
 
@@ -245,6 +245,7 @@
           ").",
       };
       activeDiff = null;
+      pendingConfirmation = null;
       await refreshAll();
     } catch (e) {
       syncProgress = null;
@@ -260,7 +261,7 @@
     await handleExecuteBackup({
       mode: includeAddons ? "settings_and_addons" : "settings_only",
       force_overwrite: force,
-      clean_replace: true,
+      clean_replace: false,
       prune_other_accounts: [],
     });
   }
@@ -325,9 +326,11 @@
         selectedAccount.account_id,
         null,
         options,
-        queueIfWowRunning
+        queueIfWowRunning,
+        activeDiff
       );
       activeDiff = null;
+      pendingConfirmation = null;
       if (receipt) {
         const skipped = receipt.skipped_locked_files?.length ?? 0;
         banner = {
@@ -379,6 +382,9 @@
     refreshAll();
     if (!isTauriRuntime()) return;
     const unsubs: Array<() => void> = [];
+    listen("tray-sync-requested", () => {
+      if (!busy && !showWizard && !activeDiff) handleOpenCompare();
+    }).then((u) => unsubs.push(u));
     listen<string | null>("wow-process-changed", (ev) => {
       if (bootstrap) bootstrap = { ...bootstrap, running_wow_process: ev.payload };
     }).then((u) => unsubs.push(u));
@@ -502,6 +508,9 @@
 
         <div class="flex-1 min-h-0 overflow-y-auto">
           {#if activeView === "overview"}
+            {#if bootstrap.cloud_auth.connected && bootstrap.config.wow_root}
+              <CloudHistory disabled={busy || Boolean(bootstrap.running_wow_process)} retention={bootstrap.config.rollback_retention} refresh={refreshAll} />
+            {/if}
             <AccountOverview
               account={selectedAccount}
               {addonsScan}
@@ -538,8 +547,7 @@
               wowRunning={Boolean(bootstrap.running_wow_process)}
               onMutated={refreshAll}
             />
-          {:else if activeView === "auction"}
-            <AuctionView />
+
           {:else if activeView === "namecheck"}
             <NameCheckView
               {accounts}
@@ -650,7 +658,14 @@
         {busy}
         onClose={() => (activeDiff = null)}
         onToggleIncludeAddons={handleToggleIncludeAddons}
-        onUploadLocal={(force) => handleBackupNow(force)}
+        onUploadLocal={(review) => {
+          if (review) {
+            activeDiff = null;
+            showBackupModal = true;
+            return Promise.resolve();
+          }
+          return handleBackupNow(false);
+        }}
         onRestoreCloud={handleRestoreCloud}
       />
     {/if}

@@ -170,11 +170,7 @@ function ns:RefreshUI()
     local talentCount = WTFVaultCharDB and WTFVaultCharDB.exports and WTFVaultCharDB.exports.talents and #(WTFVaultCharDB.exports.talents.loadouts or {}) or 0
 
     statusFrame.body:SetText(string.format(
-        "Last Snapshot: %s
-Characters Indexed: %d
-Installed AddOns: %d
-Edit Mode Layouts: %d
-Character Talent Loadouts: %d",
+        "Last Snapshot: %s\nCharacters Indexed: %d\nInstalled AddOns: %d\nEdit Mode Layouts: %d\nCharacter Talent Loadouts: %d",
         lastSaved,
         charCount,
         addonCount,

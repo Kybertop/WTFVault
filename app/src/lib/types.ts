@@ -281,6 +281,7 @@ export type BackupMode = "settings_only" | "settings_and_addons";
 export interface BackupOptions {
   mode: BackupMode;
   force_overwrite: boolean;
+  reviewed_cloud_path?: string | null;
   clean_replace: boolean;
   prune_other_accounts: string[];
 }
@@ -295,7 +296,10 @@ export interface CloudAccountSummary {
   saved_vars_count: number;
   total_uncompressed_bytes: number;
   addon_count: number;
+  addon_names: string[];
   exists_locally: boolean;
+  latest_manifest_path: string;
+  history: { manifest_path: string; created_utc: string; machine_name: string; saved_vars_count: number }[];
 }
 
 export interface BackupConflictInfo {
@@ -308,6 +312,7 @@ export interface BackupConflictInfo {
 }
 
 export interface BackupPreview {
+  reviewed_cloud_path: string | null;
   flavor: string;
   account_id: string;
   conflict: BackupConflictInfo | null;
@@ -562,138 +567,4 @@ export interface NameCheckResult {
   raiderio_url: string;
   latency_ms: number;
   error_message: string | null;
-}
-
-export type AuctionRegion = "eu" | "us";
-
-export interface AhSubCategory {
-  subclass_id: number;
-  name: string;
-  sort_order: number;
-}
-
-export interface AhCategory {
-  class_id: number;
-  name: string;
-  subcategories: AhSubCategory[];
-}
-
-export interface PriceDepthTier {
-  unit_price: number;
-  quantity: number;
-}
-
-export interface RealmPriceEntry {
-  connected_realm_id: number;
-  realm_name: string;
-  realm_names: string[];
-  min_buyout: number;
-  quantity: number;
-  auction_count: number;
-  diff_vs_median_pct: number;
-  last_modified_unix: number;
-}
-
-export interface ItemAuctionSummary {
-  key: string;
-  item_id: number;
-  pet_species_id: number | null;
-  name: string;
-  class_id: number;
-  subclass_id: number;
-  quality: number;
-  ilvl: number;
-  req_level: number;
-  expansion: number;
-  crafting_quality: number;
-  icon: string | null;
-  is_commodity: boolean;
-  is_favorite: boolean;
-  min_price: number | null;
-  max_realm_price: number | null;
-  median_price: number | null;
-  total_quantity: number;
-  realm_count: number;
-  cheapest_realm: string | null;
-  priciest_realm: string | null;
-  spread_copper: number;
-  spread_pct: number;
-}
-
-export interface ItemAuctionDetails {
-  summary: ItemAuctionSummary;
-  region: AuctionRegion;
-  snapshot_unix: number | null;
-  realms: RealmPriceEntry[];
-  commodity_tiers: PriceDepthTier[];
-  wowhead_url: string;
-}
-
-export interface AuctionSearchQuery {
-  region: AuctionRegion;
-  query: string;
-  category_id: number | null;
-  subclass_id: number | null;
-  min_quality: number | null;
-  max_quality: number | null;
-  min_price_gold: number | null;
-  max_price_gold: number | null;
-  only_in_stock: boolean;
-  favorites_only: boolean;
-  sort_by: "price_asc" | "price_desc" | "qty_desc" | "name_asc" | "spread_desc";
-  page: number;
-  page_size: number;
-}
-
-export interface AuctionSearchResponse {
-  items: ItemAuctionSummary[];
-  total_matched: number;
-  page: number;
-  page_size: number;
-  total_pages: number;
-  elapsed_ms: number;
-  region: AuctionRegion;
-  snapshot_unix: number | null;
-  has_market_data: boolean;
-}
-
-export interface AuctionSyncProgress {
-  region: AuctionRegion;
-  phase: string;
-  done: number;
-  total: number;
-  percent: number;
-  message: string;
-}
-
-export interface WowTokenPrices {
-  eu_gold: number | null;
-  eu_updated_utc: string | null;
-  us_gold: number | null;
-  us_updated_utc: string | null;
-  fetched_at_unix: number;
-}
-
-export interface BlizzardApiStatus {
-  configured: boolean;
-  client_id_preview: string | null;
-}
-
-export interface AuctionStatus {
-  region: AuctionRegion;
-  blizzard_api: BlizzardApiStatus;
-  catalog_loaded: boolean;
-  catalog_build: string | null;
-  catalog_item_count: number;
-  catalog_pet_count: number;
-  categories: AhCategory[];
-  eu_snapshot_unix: number | null;
-  eu_realm_count: number;
-  eu_indexed_items: number;
-  us_snapshot_unix: number | null;
-  us_realm_count: number;
-  us_indexed_items: number;
-  syncing: boolean;
-  next_refresh_hint_minutes: number;
-  wow_token: WowTokenPrices | null;
 }

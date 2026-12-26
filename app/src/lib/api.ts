@@ -27,12 +27,6 @@ import type {
   ArmoryProfile,
   RealmInfo,
   NameCheckResult,
-  AuctionRegion,
-  AuctionStatus,
-  BlizzardApiStatus,
-  AuctionSearchQuery,
-  AuctionSearchResponse,
-  ItemAuctionDetails,
 } from "./types";
 
 export function isTauriRuntime(): boolean {
@@ -40,7 +34,7 @@ export function isTauriRuntime(): boolean {
 }
 
 const DEMO_BOOTSTRAP: AppBootstrapState = {
-  app_version: "0.3.7",
+  app_version: "0.4.0",
   config: {
     machine_id: "demo-pc-1",
     machine_name: "DESKTOP-MAIN",
@@ -263,7 +257,7 @@ export async function runBackup(
   accountId: string,
   options: BackupOptions
 ): Promise<BackupResult> {
-  return invoke("run_backup", { flavor, accountId, options });
+  return invoke("run_backup", { flavor, accountId, options, reviewedCloudPath: options.reviewed_cloud_path ?? null });
 }
 
 export async function runRestore(
@@ -271,7 +265,8 @@ export async function runRestore(
   accountId: string,
   manifestPath: string | null,
   options: RestoreOptions,
-  queueIfWowRunning: boolean
+  queueIfWowRunning: boolean,
+  review?: SyncDiff | null
 ): Promise<RollbackReceipt | null> {
   return invoke("run_restore", {
     flavor,
@@ -279,6 +274,8 @@ export async function runRestore(
     manifestPath,
     options,
     queueIfWowRunning,
+    reviewedLocal: review?.local_hash ?? null,
+    reviewedCloud: review?.cloud_hash ?? null,
   });
 }
 
@@ -368,13 +365,6 @@ export async function copyCharacterSettings(
   });
 }
 
-export async function deleteGhostCharacters(
-  flavor: string,
-  accountId: string,
-  targets: { realm: string; name: string }[]
-): Promise<GhostCleanupResult> {
-  return invoke("delete_ghost_characters_cmd", { flavor, accountId, targets });
-}
 
 export async function checkForUpdate(): Promise<UpdateInfo> {
   if (!isTauriRuntime()) {
@@ -458,48 +448,6 @@ export async function checkCharacterNameRealms(
     name,
     realms,
   });
-}
-
-export async function getAuctionStatus(region: AuctionRegion): Promise<AuctionStatus> {
-  return invoke<AuctionStatus>("get_auction_status", { region });
-}
-
-export async function saveBlizzardApiCredentials(
-  clientId: string,
-  clientSecret: string,
-): Promise<BlizzardApiStatus> {
-  return invoke<BlizzardApiStatus>("save_blizzard_api_credentials", {
-    clientId,
-    clientSecret,
-  });
-}
-
-export async function clearBlizzardApiCredentials(): Promise<BlizzardApiStatus> {
-  return invoke<BlizzardApiStatus>("clear_blizzard_api_credentials");
-}
-
-export async function syncAuctionRegion(
-  region: AuctionRegion,
-  force = false,
-): Promise<AuctionStatus> {
-  return invoke<AuctionStatus>("sync_auction_region", { region, force });
-}
-
-export async function searchAuctionItems(
-  query: AuctionSearchQuery,
-): Promise<AuctionSearchResponse> {
-  return invoke<AuctionSearchResponse>("search_auction_items", { query });
-}
-
-export async function getAuctionItemDetails(
-  region: AuctionRegion,
-  key: string,
-): Promise<ItemAuctionDetails> {
-  return invoke<ItemAuctionDetails>("get_auction_item_details", { region, key });
-}
-
-export async function toggleAuctionFavorite(key: string): Promise<string[]> {
-  return invoke<string[]>("toggle_auction_favorite", { key });
 }
 
 export async function cleanupCharacters(

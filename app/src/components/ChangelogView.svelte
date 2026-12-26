@@ -3,9 +3,15 @@
   import type { ChangelogRelease } from "../lib/types";
   import { getChangelog, openExternalUrl } from "../lib/api";
 
-  const CURRENT_VERSION = "0.3.9";
+  const CURRENT_VERSION = "0.4.0";
 
   const OFFLINE_FALLBACK: ChangelogRelease[] = [
+    {
+      tag_name: "v0.4.0", version: "0.4.0", name: "WTFVault v0.4.0",
+      published_at: "2026-12-27T00:00:00Z",
+      html_url: "https://github.com/Kybertop/WTFVault/releases/tag/v0.4.0",
+      body: "- Review cloud history and restore on a fresh PC.\n- Safer MEGA uploads, local rollbacks and WoW process checks.\n- Find add-ons on CurseForge and review inactive characters.\n- Removed Auction House.",
+    },
     {
       tag_name: "v0.3.9",
       version: "0.3.9",
@@ -217,7 +223,7 @@
 
   <div class="space-y-3.5">
     {#each releases as rel, idx}
-      {@const bullets = parseBullets(rel.body)}
+      {const bullets = $derived(parseBullets(rel.body))}
       <article class="vault-card rounded-lg p-5 space-y-3">
         <div class="flex items-center justify-between gap-3">
           <div class="flex items-center gap-2.5 flex-wrap">

@@ -105,7 +105,7 @@ pub fn set_restore_pending_sync_cvars(
 ) -> Result<()> {
     let mut vars = if wtfvault_db_path.exists() {
         let raw = std::fs::read_to_string(wtfvault_db_path)?;
-        parse_saved_variables(&raw).unwrap_or_default()
+        parse_saved_variables(&raw)?
     } else {
         BTreeMap::new()
     };

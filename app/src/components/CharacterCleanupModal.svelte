@@ -76,24 +76,11 @@
     [...new Set(account.characters.map((c) => c.realm))].sort((a, b) => a.localeCompare(b))
   );
 
-  function initInactiveSelection(rule: InactiveRule) {
-    const next: Record<string, boolean> = {};
-    for (const c of account.characters) {
-      if (matchesInactiveRule(c, rule)) {
-        next[charKey(c)] = true;
-      }
-    }
-    deleteSelected = next;
-    confirming = false;
-  }
 
   function initKeepSelection() {
     const next: Record<string, boolean> = {};
     for (const c of account.characters) {
-      // Pre-select active characters (<= 365 days) + protected main template
-      if (isProtectedMain(c) || !matchesInactiveRule(c, "365")) {
-        next[charKey(c)] = true;
-      }
+      next[charKey(c)] = true;
     }
     keepSelected = next;
     confirming = false;
@@ -101,8 +88,11 @@
 
   // Initialize selections on mount / rule change
   $effect(() => {
-    const r = inactiveRule;
-    initInactiveSelection(r);
+    // Changing the filter never authorizes deletion.
+    if (inactiveRule) {
+      deleteSelected = {};
+      confirming = false;
+    }
   });
 
   $effect(() => {
@@ -181,7 +171,12 @@
   }
 
   function selectActiveToKeep() {
-    initKeepSelection();
+    const next: Record<string, boolean> = {};
+    for (const c of account.characters) {
+      if (!matchesInactiveRule(c, "365")) next[charKey(c)] = true;
+    }
+    keepSelected = next;
+    confirming = false;
   }
 
   function selectAllToKeep() {
@@ -408,7 +403,7 @@
             </div>
           {:else}
             {#each filteredInactiveChars as ch (charKey(ch))}
-              {@const checked = Boolean(deleteSelected[charKey(ch)])}
+              {const checked = $derived(Boolean(deleteSelected[charKey(ch)]))}
               <label class="px-3.5 py-2 flex items-center justify-between gap-3 hover:bg-white/[0.02] cursor-pointer select-none">
                 <div class="flex items-center gap-2.5 min-w-0">
                   <input
@@ -456,8 +451,8 @@
           {/if}
         {:else}
           {#each filteredAllChars as ch (charKey(ch))}
-            {@const prot = isProtectedMain(ch)}
-            {@const kept = prot || Boolean(keepSelected[charKey(ch)])}
+            {const prot = $derived(isProtectedMain(ch))}
+            {const kept = $derived(prot || Boolean(keepSelected[charKey(ch)]))}
             <label class="px-3.5 py-2 flex items-center justify-between gap-3 hover:bg-white/[0.02] {prot ? 'cursor-default bg-[#5B8DEF]/[0.04]' : 'cursor-pointer'} select-none">
               <div class="flex items-center gap-2.5 min-w-0">
                 <input
@@ -518,7 +513,7 @@
             Confirm deletion of {targetsToDelete.length} character folder(s) ({formatBytes(bytesToFree)})?
           </div>
           <p class="text-[11.5px] text-[#EDEFF5]/85 leading-relaxed">
-            A full local <strong>Rollback History</strong> backup is saved automatically before deletion so you can undo anytime.
+            Inactive characters may still exist. Review your selection. A local rollback is saved before deletion.
             If you ever log into one of these characters again, <strong>Auto-apply to new chars</strong> will transfer settings from your Main Char Template automatically.
           </p>
           <div class="flex items-center justify-end gap-2 pt-1">

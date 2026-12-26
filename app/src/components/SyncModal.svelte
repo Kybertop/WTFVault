@@ -34,7 +34,9 @@
 
   let configMode = $state<ConfigWtfRestoreMode>("portable_only");
   let overrideServerSync = $state(false);
-  let restoreAddons = $state(true);
+  let restoreAddons = $state(false);
+  let replaceAccepted = $state(false);
+  let localRisk = $derived(diff.state === "conflict" || diff.state === "local_ahead");
   let showChangedAddons = $state(false);
   let showRestoreOptions = $state(false);
 
@@ -135,7 +137,7 @@
       {#if wowRunning}
         <div class="px-3.5 py-2.5 rounded-lg bg-[#E5A93B]/10 border border-[#E5A93B]/30 text-[12px] text-[#E5A93B] flex items-center gap-2">
           <span class="w-1.5 h-1.5 rounded-full bg-[#E5A93B] shrink-0"></span>
-          <span>World of Warcraft is open - close WoW to restore now, or click Queue Download below to restore automatically when WoW closes.</span>
+          <span>Close WoW and compare again to sync your latest session.</span>
         </div>
       {/if}
 
@@ -245,8 +247,11 @@
           </div>
 
           <div class="space-y-2">
+            {#if localRisk}
+              <label class="text-xs text-[#E5A93B]"><input type="checkbox" bind:checked={replaceAccepted} /> Replace my local changes with this backup</label>
+            {/if}
             <button
-              disabled={busy || !hasCloudBackup}
+              disabled={busy || wowRunning || !hasCloudBackup || (localRisk && !replaceAccepted)}
               onclick={() => onRestoreCloud(currentOptions(false), wowRunning)}
               class="w-full py-2.5 px-3 rounded-md text-[12.5px] font-medium transition-colors disabled:opacity-45 {recommendDownload
                 ? 'bg-[#5B8DEF] hover:bg-[#4C7FE2] text-[#0B0C0F] font-semibold'
@@ -255,24 +260,13 @@
               {#if !hasCloudBackup}
                 No Cloud Backup Available
               {:else if wowRunning}
-                Queue Download (Runs when WoW closes)
+                Close WoW to download
               {:else}
                 Download Cloud Backup to This PC
               {/if}
             </button>
 
-            {#if wowRunning && hasCloudBackup}
-              <button
-                disabled={busy}
-                onclick={() => onRestoreCloud(currentOptions(true), false)}
-                class="w-full py-2 px-3 rounded-md text-[12px] font-medium transition-colors disabled:opacity-45 bg-[#E5A93B]/15 hover:bg-[#E5A93B]/25 border border-[#E5A93B]/40 text-[#E5A93B]"
-              >
-                Restore Anyway (While WoW Is Open)
-              </button>
-              <div class="text-[11px] text-[#E5A93B]/90 leading-snug">
-                Warning: WoW is running. Some files may not be replaced while open, and changes may require /reload or restarting WoW.
-              </div>
-            {/if}
+
           </div>
         </div>
 
@@ -323,16 +317,16 @@
           </div>
 
           <button
-            disabled={busy}
-            onclick={() => onUploadLocal(Boolean(diff.guard_alert))}
+            disabled={busy || wowRunning}
+            onclick={() => onUploadLocal(Boolean(diff.guard_alert) || diff.state === "conflict" || diff.state === "cloud_ahead")}
             class="w-full py-2.5 px-3 rounded-md text-[12.5px] font-medium transition-colors disabled:opacity-45 {diff.guard_alert
               ? 'bg-[#E55353]/15 hover:bg-[#E55353]/25 border border-[#E55353]/40 text-[#E55353]'
               : recommendUpload
                 ? 'bg-[#5B8DEF] hover:bg-[#4C7FE2] text-[#0B0C0F] font-semibold'
                 : 'bg-[#1D212B] hover:bg-[#252A36] border border-white/[0.1] text-[#EDEFF5]'}"
           >
-            {#if diff.guard_alert}
-              Force Upload (Overwrites Cloud)
+            {#if diff.guard_alert || diff.state === "conflict" || diff.state === "cloud_ahead"}
+              Review upload risks
             {:else}
               Upload This PC to Cloud
             {/if}

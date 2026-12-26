@@ -628,38 +628,38 @@
       {:else}
         <div class="space-y-4">
           <div>
-            <h2 class="text-[16px] font-semibold text-[#EDEFF5]">4. How WTFVault Protects Your WoW Settings</h2>
+            <h2 class="text-[16px] font-semibold text-[#EDEFF5]">4. Your first sync</h2>
             <p class="text-[12px] text-[#8E95A5] mt-0.5">
-              Four core workflows designed so you never lose or accidentally overwrite your addon profiles.
+              Keep WoW closed while transferring settings.
             </p>
           </div>
 
           <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
             <div class="vault-card rounded-lg p-4 space-y-1.5">
-              <div class="text-[13px] font-semibold text-[#EDEFF5]">1. Silent Background Sync</div>
+              <div class="text-[13px] font-semibold text-[#EDEFF5]">1. Back up the main PC</div>
               <p class="text-[12px] text-[#8E95A5]">
-                Closing the window hides WTFVault to the System Tray and destroys the UI webview (~10 MB RAM). Backups run automatically after Wow.exe exits cleanly and deduplicate unchanged files via SHA-256 + Zstd.
+                Select your account and choose Backup Now. Settings include account-wide add-on data. Add-on files are optional.
               </p>
             </div>
 
             <div class="vault-card rounded-lg p-4 space-y-1.5">
-              <div class="text-[13px] font-semibold text-[#EDEFF5]">2. Empty Account &amp; Process Guards</div>
+              <div class="text-[13px] font-semibold text-[#EDEFF5]">2. Set up another PC</div>
               <p class="text-[12px] text-[#8E95A5]">
-                If a fresh install has empty SavedVariables (or drops &gt;30% files / &gt;40% size), auto-upload pauses immediately so it never clobbers your cloud backup. Restores are locked while Wow.exe is running.
+                Sign in to the same vault. Open Cloud backups and restore the latest version before starting WoW.
               </p>
             </div>
 
             <div class="vault-card rounded-lg p-4 space-y-1.5">
-              <div class="text-[13px] font-semibold text-[#EDEFF5]">3. Safe Restore &amp; 1-Click Rollback</div>
+              <div class="text-[13px] font-semibold text-[#EDEFF5]">3. Switch computers</div>
               <p class="text-[12px] text-[#8E95A5]">
-                Compare Local vs Cloud dates, sizes, and changed addons side-by-side before restoring. Portable Config.wtf preserves your GPU/monitor settings, and every restore saves a 1-click Undo rollback first.
+                Exit WoW and finish uploading before switching PCs. If both copies changed, review them first.
               </p>
             </div>
 
             <div class="vault-card rounded-lg p-4 space-y-1.5">
-              <div class="text-[13px] font-semibold text-[#EDEFF5]">4. Settings Tree Browser &amp; /wv</div>
+              <div class="text-[13px] font-semibold text-[#EDEFF5]">4. Set a main character</div>
               <p class="text-[12px] text-[#8E95A5]">
-                Inspect any addon's Lua SavedVariables tree, view AceDB/ElvUI profiles, or safely Clear Settings for a single addon. In WoW, type /wv to check companion status or capture layouts on demand.
+                Log in with the companion enabled, then exit WoW. Choose your main in Overview to copy supported profiles to new characters.
               </p>
             </div>
           </div>

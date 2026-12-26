@@ -468,7 +468,7 @@ async fn full_addons_mirror_restores_missing_addons_to_second_pc() {
 }
 
 #[tokio::test]
-async fn force_restore_while_wow_running_succeeds_with_rollback() {
+async fn stale_force_flag_cannot_bypass_process_lock() {
     let dir = tempdir().unwrap();
     let pc_a = dir.path().join("pc_a");
     let pc_b = dir.path().join("pc_b");
@@ -505,12 +505,12 @@ async fn force_restore_while_wow_running_succeeds_with_rollback() {
     .await;
     assert!(matches!(blocked, Err(VaultError::WowRunning(_))));
 
-    // With force_while_wow_running = true, restore succeeds and creates safety rollback
+    // Older clients may still send the force flag.
     let force_opts = RestoreOptions {
         force_while_wow_running: true,
         ..RestoreOptions::default()
     };
-    let receipt = restore_account_from_cloud(
+    let result = restore_account_from_cloud(
         &provider,
         &pc_b,
         "_retail_",
@@ -522,10 +522,8 @@ async fn force_restore_while_wow_running_succeeds_with_rollback() {
         &wow_open,
         &force_opts,
     )
-    .await
-    .unwrap();
-    assert!(!receipt.restored_files.is_empty());
-    assert!(receipt.backup_dir.join("receipt.json").is_file());
+    .await;
+    assert!(result.is_err());
 }
 
 
@@ -776,4 +774,48 @@ async fn backup_options_conflict_overwrite_scope_and_cloud_pruning() {
     assert_eq!(del.pruned_blobs, m2.chunks.len());
     assert!(provider.list_blobs().await.unwrap().is_empty());
     assert!(list_cloud_accounts(&provider, Some(&pc_desktop)).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn three_pcs_preserve_account_stats_and_restore_history() {
+    let dir = tempdir().unwrap();
+    let cloud = LocalDirProvider::new(dir.path().join("vault")).unwrap();
+    let (a,b,c) = (dir.path().join("main"),dir.path().join("laptop"),dir.path().join("old"));
+    let (mut ca,mut cb,mut cc) = (AppConfig::default(),AppConfig::default(),AppConfig::default());
+    let crypto = CryptoConfig::none();
+    let check = MockProcessChecker { running: None };
+    let (f,id) = ("_retail_", "12345678#1");
+    let stats = "_retail_/WTF/Account/12345678#1/SavedVariables/Mounto.lua";
+    for (pc, gpu) in [(&a,"GPU-A"),(&b,"GPU-B"),(&c,"GPU-C")] {
+        create_fake_wow(pc, gpu, "0.8", gpu);
+    }
+    std::fs::write(a.join(stats), "MountoDB = { km = 10 }").unwrap();
+    let first = backup_account(&cloud,&a,f,id,&mut ca,&crypto,false).await.unwrap();
+    let data = dir.path().join("receipts");
+    restore_account_from_cloud(&cloud,&b,f,id,None,&data,&mut cb,&crypto,&check,&RestoreOptions::default()).await.unwrap();
+    assert_eq!(compare_account_with_cloud(&cloud,&b,f,id,&cb).await.unwrap().state, SyncState::InSync);
+    assert_eq!(std::fs::read_to_string(b.join(stats)).unwrap(),"MountoDB = { km = 10 }");
+    std::fs::write(b.join(stats), "MountoDB = { km = 20 }").unwrap();
+    backup_account(&cloud,&b,f,id,&mut cb,&crypto,false).await.unwrap();
+    assert_eq!(compare_account_with_cloud(&cloud,&a,f,id,&ca).await.unwrap().state, SyncState::CloudAhead);
+    assert!(backup_account(&cloud,&c,f,id,&mut cc,&crypto,false).await.is_err());
+    std::fs::write(a.join(stats), "MountoDB = { km = 15 }").unwrap();
+    assert_eq!(compare_account_with_cloud(&cloud,&a,f,id,&ca).await.unwrap().state, SyncState::Conflict);
+    assert!(backup_account(&cloud,&a,f,id,&mut ca,&crypto,false).await.is_err());
+    restore_account_from_cloud(&cloud,&c,f,id,None,&data,&mut cc,&crypto,&check,&RestoreOptions::default()).await.unwrap();
+    assert_eq!(std::fs::read_to_string(c.join(stats)).unwrap(),"MountoDB = { km = 20 }");
+    restore_account_from_cloud(&cloud,&c,f,id,Some(&first.manifest_path),&data,&mut cc,&crypto,&check,&RestoreOptions::default()).await.unwrap();
+    assert_eq!(std::fs::read_to_string(c.join(stats)).unwrap(),"MountoDB = { km = 10 }");
+    assert_eq!(compare_account_with_cloud(&cloud,&c,f,id,&cc).await.unwrap().state, SyncState::CloudAhead);
+}
+
+#[tokio::test]
+async fn encryption_cannot_silently_downgrade_when_locked() {
+    let dir = tempdir().unwrap();
+    let cloud = LocalDirProvider::new(dir.path().join("vault")).unwrap();
+    create_fake_wow(dir.path(),"gpu","1","main");
+    let mut cfg = AppConfig::default();
+    cfg.e2ee_enabled = true;
+    assert!(backup_account(&cloud,dir.path(),"_retail_","12345678#1",&mut cfg,&CryptoConfig::none(),false).await.is_err());
+    assert!(cloud.get_index().await.unwrap().is_none());
 }

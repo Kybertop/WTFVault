@@ -10,7 +10,7 @@
     buildBlizzardArmoryUrl,
     buildRaiderIoUrl,
     copyCharacterSettings,
-    deleteGhostCharacters,
+    cleanupCharacters,
     openExternalUrl,
     setMainCharacterTemplate,
   } from "../lib/api";
@@ -199,7 +199,7 @@
     copyBusy = true;
     copyBanner = null;
     try {
-      const res = await deleteGhostCharacters(
+      const res = await cleanupCharacters(
         account.flavor,
         account.account_id,
         selectedGhostTargets.map((t) => ({ realm: t.realm, name: t.name }))
@@ -212,7 +212,7 @@
         text:
           "Removed " +
           res.deleted_count +
-          " ghost character folder(s), freed " +
+          " character folder(s), freed " +
           formatBytes(res.bytes_freed) +
           " (rollback backup saved).",
       };
@@ -462,7 +462,7 @@
               onclick={() => (ghostMode = "stale")}
               class="px-2.5 py-1 rounded {ghostMode === 'stale' ? 'bg-[#E55353]/20 text-[#E55353] font-medium' : 'text-[#8E95A5]'}"
             >
-              Stale / Deleted ({staleCharCount})
+              Review inactive ({staleCharCount})
             </button>
             <button
               onclick={() => (ghostMode = "all")}
@@ -578,7 +578,7 @@
               onclick={selectAllVisibleStale}
               class="px-2.5 py-1 rounded bg-[#1D212B] hover:bg-[#252A36] border border-white/[0.08] text-[#EDEFF5]"
             >
-              Select All Visible Stale
+              Select visible inactive
             </button>
             {#if selectedGhostTargets.length > 0}
               <button
@@ -635,6 +635,7 @@
                           </div>
                           <div class="text-[11px] text-[#8E95A5]">
                             {ch.spec_name ? ch.spec_name + " " : ""}{ch.class_file ?? "Character"}
+                            {#if !ch.seen_by_addon}<span class="text-[#E5A93B]"> · Log in with WTFVault, then exit WoW</span>{/if}
                             {#if ch.days_inactive != null && !ch.seen_by_addon}
                               | {ch.days_inactive}d inactive
                             {/if}
@@ -858,7 +859,7 @@
     <div class="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
       <div class="w-full max-w-[460px] rounded-xl bg-[#111318] border border-white/[0.08] shadow-2xl overflow-hidden">
         <div class="px-5 py-4 border-b border-white/[0.06]">
-          <h3 class="text-[15px] font-semibold text-[#EDEFF5]">Delete {selectedGhostTargets.length} Ghost Character Folder(s)?</h3>
+          <h3 class="text-[15px] font-semibold text-[#EDEFF5]">Delete {selectedGhostTargets.length} Character Folder(s)?</h3>
           <p class="text-[12px] text-[#8E95A5] mt-1">
             WTFVault will save a full rollback backup of every selected folder before removing it from WTF\Account\{account.account_id}.
           </p>
