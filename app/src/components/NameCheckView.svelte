@@ -110,6 +110,7 @@
     if (isTauriRuntime()) {
       unlisten = await listen<NameCheckResult>("name-check-result", (ev) => {
         const res = ev.payload;
+        if(!checking || res.name.toLowerCase()!==nameInput.trim().toLowerCase() || res.region!==region) return;
         const idx = results.findIndex((r) => r.realm_slug === res.realm_slug);
         if (idx >= 0) {
           results[idx] = res;
@@ -124,8 +125,50 @@
     unlisten?.();
   });
 
+  const accents:Record<string,string>={a:"áàâäãå",c:"çč",e:"éèêëě",i:"íìîï",n:"ñň",o:"óòôöõø",s:"š",u:"úùûüů",y:"ýÿ",z:"ž"};
+  let style=$state("Moon elf");
+  let suggestions=$state<string[]>([]);
+  let looking=$state(false);
+  let report=$state("");
+  let round=0;
+  function generate(seed:string) {
+    const base=seed.toLowerCase().trim().normalize("NFC");
+    if(validateName(base)){errorMsg=validateName(base);return []}
+    errorMsg=null;
+    const tails:Record<string,string[]>={"Moon elf":["thiel","ryss","aelis","lune","veth","dorei"],"Orc":["grom","zhar","mok","thrak","gar","zug"],"Mage":["arion","ethys","astra","veil","yrix","mir"],"Rogue":["vex","ryn","shade","nyx","sil","kael"]};
+    const stem=base.slice(0,Math.max(2,Math.ceil(base.length*.6)));
+    const choices=new Set<string>();
+    const add=(s:string)=>{if(s!==base && !validateName(s)) choices.add(s[0].toUpperCase()+s.slice(1))};
+    const ends=tails[style];
+    for(let i=0;i<ends.length;i++){
+      const end=ends[(round+i)%ends.length];
+      add(stem.slice(0,12-end.length)+end);
+      const idx=(round+i)%base.length;
+      const variants=accents[base[idx]];
+      if(variants) add(base.slice(0,idx)+variants[round%variants.length]+base.slice(idx+1));
+      add(end.slice(0,2)+base.slice(-Math.min(8,base.length)));
+    }
+    round++;
+    return [...choices];
+  }
+  async function alternatives(row:NameCheckResult){
+    const choices=generate(row.name);
+    looking=true; suggestions=[]; report="Checking "+row.realm_name+"…";
+    let errors=0;
+    try {
+      for(const name of choices.slice(0,12)){
+        const [r]=await checkCharacterNameRealms(row.region,name,[{name:row.realm_name,slug:row.realm_slug,region:row.region,popular:false}]);
+        if(r?.status==="likely_available") suggestions.push(name);
+        if(!r||r.status==="error") errors++;
+        if(suggestions.length===5||errors>=2)break;
+      }
+      report=row.realm_name+" · "+suggestions.length+" not indexed"+(errors?" · Some lookups failed":"");
+    }catch(e){report=String(e)}finally{looking=false}
+  }
+
   function switchRegion(r: "eu" | "us") {
-    if (region === r) return;
+    if (region === r || looking || checking) return;
+    report=''; suggestions=[];
     region = r;
     results = [];
     loadRealms(r);
@@ -226,6 +269,21 @@
     </div>
   </div>
 
+  <details class="vault-card rounded-lg p-4 text-xs space-y-3">
+    <summary class="cursor-pointer font-semibold">Name studio · Accents and custom variants</summary>
+    <p>Start with a name below. Accent support varies by realm. Only WoW confirms availability.</p>
+    <div class="flex flex-wrap gap-1">
+      {#each [...Object.values(accents).join("")] as letter}
+        <button class="px-2 py-1 bg-white/5 hover:bg-white/15 rounded" disabled={looking||checking||nameInput.length>=12} onclick={()=>{nameInput+=letter;results=[]}}>{letter}</button>
+      {/each}
+    </div>
+    <select class="bg-[#1D212B] rounded p-2" bind:value={style}>{#each ["Moon elf","Orc","Mage","Rogue"] as kind}<option>{kind}</option>{/each}</select>
+    <button disabled={looking||checking} class="ml-3 text-[#80ABFF]" onclick={()=>{report="Generated · unchecked";suggestions=generate(nameInput).slice(0,5)}}>Generate variants</button>
+  </details>
+  {#if report}
+    <div class="flex flex-wrap items-center gap-2 text-xs"><span>{report}</span>
+    {#each suggestions as name}<button class="rounded bg-[#233650] p-2" disabled={looking||checking} onclick={()=>{nameInput=name;results=[]}}>{name}</button>{/each}</div>
+  {/if}
   <!-- Search & Realm Preset Card -->
   <div class="vault-card rounded-xl p-4 space-y-4">
     <form
@@ -238,13 +296,14 @@
       <input
         type="text"
         bind:value={nameInput}
+        disabled={checking||looking} oninput={()=>{results=[];report='';suggestions=[]}}
         maxlength={12}
         placeholder="Enter character name (2-12 letters)..."
         class="flex-1 min-w-[220px] px-3 py-2 rounded-lg bg-[#0B0C0F] border border-white/[0.1] text-[13px] text-[#EDEFF5] placeholder:text-[#5A6170] focus:outline-none focus:border-[#5B8DEF]"
       />
       <button
         type="submit"
-        disabled={checking || targetRealms.length === 0}
+        disabled={checking || looking || targetRealms.length === 0}
         class="px-4 py-2 rounded-lg bg-[#5B8DEF] hover:bg-[#4C7EE0] text-[#0B0C0F] text-[12.5px] font-semibold disabled:opacity-50"
       >
         {checking
@@ -417,6 +476,9 @@
             <div class="flex items-center gap-2 shrink-0">
               <span class="text-[10.5px] font-mono text-[#5A6170] tabular-nums">{row.latency_ms} ms</span>
               {#if row.status === "taken"}
+                <button
+                  disabled={checking||looking}
+                  class="text-xs text-[#80ABFF]" onclick={()=>alternatives(row)}>Find alternatives</button>
                 <button
                   onclick={() => onInspectCharacter(row.region, row.realm_name, row.name)}
                   class="px-2.5 py-1 rounded-md bg-[#5B8DEF]/15 hover:bg-[#5B8DEF]/25 border border-[#5B8DEF]/35 text-[11.5px] font-medium text-[#5B8DEF]"

@@ -35,6 +35,7 @@
   import Sidebar, { type NavView } from "./components/Sidebar.svelte";
   import AccountOverview from "./components/AccountOverview.svelte";
   import CloudHistory from "./components/CloudHistory.svelte";
+  import MountsView from "./components/MountsView.svelte";
   import AddonsView from "./components/AddonsView.svelte";
   import SettingsTreeBrowser from "./components/SettingsTreeBrowser.svelte";
   import SyncModal from "./components/SyncModal.svelte";
@@ -117,12 +118,13 @@
         case "cleaning":
           return { label: "Cleaning old cloud files...", tone: "blue" };
         case "done":
-          return { label: "Synced", tone: "emerald" };
+          return { label: "Last sync saved", tone: "emerald" };
         case "error":
           return { label: "Sync error", tone: "crimson" };
       }
     }
     if (busy) return { label: "Working...", tone: "blue" };
+    if (pendingConfirmation) return { label: "Out of sync", tone: "amber" };
     if (selectedKey && bootstrap?.config.account_sync_states[selectedKey]) {
       return { label: "Synced", tone: "emerald" };
     }
@@ -214,6 +216,28 @@
   async function handleRenameAccount(flavor: string, accountId: string, nickname: string) {
     await renameAccount(flavor, accountId, nickname);
     await refreshAll();
+  }
+
+  async function backupBatch(targets:AccountSummary[],mode:BackupOptions["mode"]) {
+    if (busy || !targets.length) return;
+    showBackupModal=false;
+    busy=true;
+    const skipped:string[]=[];
+    try {
+      for (const [i,acc] of targets.entries()) {
+        const label=acc.nickname||acc.account_id;
+        banner={tone:"emerald",text:"Backup "+(i+1)+" / "+targets.length+" · "+label};
+        try {
+          const diff=await compareWithCloud(acc.flavor,acc.account_id);
+          if(diff.guard_alert || diff.state==="conflict" || diff.state==="cloud_ahead" ||
+            (diff.state==="local_ahead" && diff.removed_files.length>0)) throw new Error("review changes");
+          if(diff.state==="in_sync" && diff.local_hash!==diff.cloud_hash) continue;
+          await runBackup(acc.flavor,acc.account_id,{mode,force_overwrite:false,clean_replace:false,prune_other_accounts:[]});
+        } catch(e) {skipped.push(label+" ("+String(e).slice(0,90)+")");}
+      }
+      await refreshAll();
+      banner={tone:skipped.length?"crimson":"emerald",text:(targets.length-skipped.length)+" / "+targets.length+" accounts backed up or current."+(skipped.length?" Review: "+skipped.join(", "):"")};
+    } finally {busy=false;syncProgress=null;}
   }
 
   async function handleExecuteBackup(options: BackupOptions) {
@@ -499,7 +523,7 @@
               ? 'bg-[#34C77B]/10 border-[#34C77B]/25 text-[#34C77B]'
               : 'bg-[#E55353]/10 border-[#E55353]/25 text-[#E55353]'}"
           >
-            <span>{banner.text}</span>
+            <span class="max-h-24 overflow-auto break-words">{banner.text}</span>
             <button onclick={() => (banner = null)} class="font-mono-code text-[11px] opacity-80 hover:opacity-100">
               x
             </button>
@@ -531,6 +555,8 @@
                 armoryTarget = { region, realm, name };
               }}
             />
+          {:else if activeView === "mounts"}
+            <MountsView account={selectedAccount} inspect={(path)=>{initialTreeRelPath=path;activeView="tree";}} />
           {:else if activeView === "addons"}
             <AddonsView
               account={selectedAccount}
@@ -541,12 +567,14 @@
               }}
             />
           {:else if activeView === "tree"}
+            {#key selectedKey}
             <SettingsTreeBrowser
               account={selectedAccount}
               initialRelPath={initialTreeRelPath}
               wowRunning={Boolean(bootstrap.running_wow_process)}
               onMutated={refreshAll}
             />
+            {/key}
 
           {:else if activeView === "namecheck"}
             <NameCheckView
@@ -633,6 +661,8 @@
 
     {#if showBackupModal && selectedAccount}
       <BackupModal
+        {accounts}
+        onBatch={backupBatch}
         account={selectedAccount}
         {cloudProviderLabel}
         {busy}

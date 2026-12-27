@@ -6,6 +6,8 @@
 
   let {
     account,
+    accounts,
+    onBatch,
     cloudProviderLabel = "Cloud",
     busy = false,
     onClose,
@@ -13,6 +15,8 @@
     onOpenCompare,
   }: {
     account: AccountSummary;
+    accounts: AccountSummary[];
+    onBatch: (targets:AccountSummary[],mode:BackupMode)=>void;
     cloudProviderLabel?: string;
     busy?: boolean;
     onClose: () => void;
@@ -20,6 +24,10 @@
     onOpenCompare: () => void;
   } = $props();
 
+  const identity=(a:AccountSummary)=>a.flavor+"::"+a.account_id;
+  let selected=$state<string[]>([]);
+  let targets=$derived(accounts.filter(a=>selected.includes(identity(a))));
+  let single=$derived(targets.length===1 && identity(targets[0])===identity(account));
   let loading = $state(true);
   let loadError = $state<string | null>(null);
   let preview = $state<BackupPreview | null>(null);
@@ -30,18 +38,20 @@
   let hasConflict = $derived(Boolean(preview?.conflict));
   let hasGuard = $derived(Boolean(preview?.guard_alert));
   let canSubmit = $derived(
-    !loading &&
+    targets.length>0 && (!single ? !busy : (
+      !loading &&
       !busy &&
       !loadError &&
       (!hasConflict || confirmOverwrite) &&
-      (!hasGuard || confirmGuard)
+      (!hasGuard || confirmGuard)))
   );
 
   onMount(async () => {
+    selected=[identity(account)];
     try {
       const p = await getBackupPreview(account.flavor, account.account_id);
       preview = p;
-      mode = p.default_include_addons ? "settings_and_addons" : "settings_only";
+      if(single) mode = p.default_include_addons ? "settings_and_addons" : "settings_only";
     } catch (e) {
       loadError = String(e);
     } finally {
@@ -51,6 +61,7 @@
 
   function submit() {
     if (!canSubmit) return;
+    if(!single){onBatch(targets,mode);return;}
     onStartBackup({
       mode,
       reviewed_cloud_path: preview?.reviewed_cloud_path,
@@ -90,8 +101,26 @@
       </button>
     </div>
 
+    {#if accounts.length>1}
+      <details class="px-5 py-3 bg-[#161920] text-xs border-b border-white/5">
+        <summary class="cursor-pointer">Accounts · {targets.length} of {accounts.length}</summary>
+        <div class="my-2 flex gap-4 text-[#80ABFF]">
+          <button onclick={()=>selected=accounts.map(identity)}>Select all</button>
+          <button onclick={()=>selected=[identity(account)]}>Current only</button>
+        </div>
+        <div class="grid grid-cols-2 gap-2 max-h-28 overflow-auto">
+          {#each accounts as item}
+            <label class="truncate"><input type="checkbox" value={identity(item)} bind:group={selected} /> {item.nickname||item.account_id} · {item.flavor.replaceAll("_","")}</label>
+          {/each}
+        </div>
+      </details>
+    {/if}
     <!-- Body -->
     <div class="p-5 overflow-y-auto space-y-4 text-[12.5px]">
+      {#if !single}
+        <p>Each account is checked separately. Conflicts and shrinking backups are skipped for review.</p>
+        <label class="flex items-center gap-2"><input type="checkbox" checked={mode==="settings_and_addons"} onchange={e=>mode=e.currentTarget.checked?"settings_and_addons":"settings_only"}/> Include add-on files</label>
+      {:else}
       {#if loading}
         <div class="py-10 flex flex-col items-center justify-center gap-2.5 text-[#8E95A5]">
           <div class="w-5 h-5 rounded-full border-2 border-[#5B8DEF]/30 border-t-[#5B8DEF] animate-spin"></div>
@@ -205,6 +234,7 @@
         </div>
 
       {/if}
+      {/if}
     </div>
 
     <!-- Footer -->
@@ -231,6 +261,8 @@
         >
           {#if busy}
             Backing up...
+          {:else if !single}
+            Back up {targets.length} accounts
           {:else if hasConflict}
             Overwrite &amp; Backup
           {:else}

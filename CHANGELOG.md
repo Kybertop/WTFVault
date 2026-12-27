@@ -1,21 +1,18 @@
-## WTFVault 0.4.0
+## WTFVault 0.5.0
 
-### Moving between PCs
+- Back up selected accounts or all accounts. Compare local and remote times, review conflicts and carry account labels to another PC.
+- Pin favorites and find your main first. See Mounto distances, summons and time, plus active Super Instance Tracker lockouts. Character values reflect saved snapshots.
+- Companion 0.2.5 installs during setup. Copy supported AceDB profiles independently and prepare a character on an existing realm before first login.
+- Browse character and account SavedVariables. Advanced editing requires explicit confirmation, a closed game and a fresh file revision. A rollback copy is created before writing. Deleting a table removes its children too.
+- Search CurseForge from installed addons. Build name variants and check public profiles. Only character creation confirms availability.
+- Armory starts with the equipped render. Interactive viewing prioritizes transmog and falls back when loading fails. History shows artwork where available.
 
-- Back up your main PC first. On another PC, open Cloud backups and restore before launching WoW. You can now browse up to 20 versions even without a local account folder.
-- Exit WoW and wait for the upload to finish before switching PCs. Confirmation is enabled by default and stays local to each PC.
-- MEGA refreshes the cloud index, verifies the replacement before deleting the previous copy and pauses when it finds duplicate indexes. Uploads recheck the account list before publishing.
-- Restores verify the snapshot, save rollback information before changes and stop if WoW is running. Removed forced and queued restores.
-- Portable restores remember local graphics differences. Account SavedVariables travel with the backup, including global statistics stored there by add-ons.
+### Switching computers
 
-### Characters and add-ons
+Exit WoW and wait for the backup to finish. On the other PC, compare and restore before launching WoW. Review conflicting saves individually. Global addon statistics travel with the account save. Concurrent offline sessions are not merged.
 
-- Fixed a Lua syntax error that prevented the companion status panel from loading.
-- Companion 0.2.4 receives the desktop main character selection. New characters can inherit supported AceDB profiles and Edit Mode layouts. Log in to your main and exit WoW to capture the layout.
-- Both cleanup paths protect the main character and save a rollback. Cleaned characters are removed from companion statistics. Inactivity alone does not establish deletion.
-- Add-on files are optional. Cloud backups list add-on folders with CurseForge search links.
-- Updated the first-run guide, motion preferences and Armory 3D retry and fallback handling. Removed Auction House and its Blizzard API login. Name checking is unchanged.
+Character selection is outside Companion's visibility. Use Clean Up to review old folders manually. Missing or old data alone does not establish that a character was deleted.
 
-### Limits
+### Windows x64
 
-Use one PC at a time. Offline edits are not merged. MEGA does not provide an atomic cross-PC lock here. Older files may still consume space after they leave the history list. Restore replaces matching files and leaves unrelated local files intact. Some add-ons show first-login setup before the companion can run.
+Download WTFVault.exe or extract the portable ZIP. SHA256SUMS.txt covers both downloads.

@@ -167,7 +167,7 @@ pub async fn check_single_realm(
                         latency_ms: started.elapsed().as_millis() as u64,
                         error_message: None,
                     };
-                } else if code == 404 || code == 500 {
+                } else if code == 404 {
                     return NameCheckResult {
                         region: region_l,
                         realm_name: realm.name.clone(),

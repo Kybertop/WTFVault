@@ -64,6 +64,7 @@ pub struct CharacterSummary {
     pub zone_name: Option<String>,
     pub last_seen_utc: Option<i64>,
     pub saved_vars_count: usize,
+    pub character_files: Vec<SavedVarFileInfo>,
     pub total_bytes: u64,
     pub folder_bytes: u64,
     pub last_modified_utc: Option<DateTime<Utc>>,
@@ -83,6 +84,8 @@ pub struct AccountSummary {
     pub total_bytes: u64,
     pub total_money_copper: u64,
     pub companion_integrity: Option<CompanionIntegrity>,
+    pub mounts: Vec<MountStat>,
+    pub instances: Vec<InstanceStat>,
 }
 
 pub fn is_excluded_wtf_file(path: &Path) -> bool {
@@ -335,6 +338,90 @@ fn char_lookup_key(realm: &str, name: &str) -> String {
     format!("{}::{}", normalize_realm_key(realm), name.trim().to_lowercase())
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MountStat {
+    pub id: u32,
+    pub km: f64,
+    pub seconds: u64,
+    pub summons: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InstanceStat {
+    pub character: String,
+    pub realm: String,
+    pub name: String,
+    pub kind: String,
+    pub difficulty: String,
+    pub progress: u32,
+    pub total: u32,
+    pub reset: i64,
+    pub last_visit: Option<i64>,
+}
+
+fn activity(account: &Path, meta: &mut BTreeMap<String, CompanionCharMeta>) -> (Vec<MountStat>, Vec<InstanceStat>) {
+    let load = |name: &str, root: &str| {
+        let raw = std::fs::read_to_string(account.join("SavedVariables").join(name)).ok()?;
+        match parse_saved_variables(&raw).ok()?.remove(root)? {
+            LuaValue::Table(t) => Some(t),
+            _ => None,
+        }
+    };
+    let mut mounts = Vec::new();
+    if let Some(db) = load("Mounto.lua","MountoDB") {
+        if let Some(records) = db.get_table("stats").and_then(|t| t.get_table("mounts")) {
+            for (key,value) in &records.map {
+                let (Ok(id),LuaValue::Table(t)) = (key.parse(),value) else { continue };
+                mounts.push(MountStat { id,
+                    km: t.get_number("distance").unwrap_or_default().max(0.0) / 1093.61,
+                    seconds: t.get_number("time").unwrap_or_default() as u64,
+                    summons: t.get_number("summons").unwrap_or_default() as u64 });
+            }
+        }
+    }
+    let mut instances = Vec::new();
+    if let Some(db) = load("Super Instance Tracker.lua","SITDB") {
+        if let Some(chars) = db.get_table("characters") {
+            for (key,value) in &chars.map {
+                let (Some((r,n)),LuaValue::Table(t)) = (key.rsplit_once('-'),value) else { continue };
+                let name = t.get_str("name").unwrap_or(n);
+                let realm = t.get_str("realm").unwrap_or(r);
+                let entry = meta.entry(char_lookup_key(realm,name)).or_default();
+                let seen = t.get_number("lastSeen").unwrap_or_default() as i64;
+                let newer = seen > entry.last_seen_utc.unwrap_or_default();
+                if newer || entry.money_copper.is_none() {
+                    entry.money_copper = t.get_number("gold").map(|n| n as u64).or(entry.money_copper);
+                }
+                if newer || entry.level.is_none() {
+                    entry.level = t.get_number("level").filter(|n| *n > 0.0).map(|n| n as u32).or(entry.level);
+                }
+                if newer { entry.last_seen_utc = Some(seen); }
+                let visits = t.get_table("stats").and_then(|s| s.get_table("instances"));
+                for (bucket,kind) in [("raids","Raid"), ("dungeons","Dungeon"), ("worldBosses","World boss")] {
+                    let Some(entries) = t.get_table(bucket) else {continue};
+                    for item in entries.map.values().chain(&entries.array) {
+                        let LuaValue::Table(i) = item else {continue};
+                        let reset = i.get_number("resetTime").unwrap_or_default() as i64;
+                        if reset <= Utc::now().timestamp() {continue}
+                        let Some(instance) = i.get_str("name") else {continue};
+                        let last_visit = visits.and_then(|v| v.map.values().filter_map(|x| match x {
+                            LuaValue::Table(s) if s.get_str("name")==Some(instance) => s.get_number("lastSeen").map(|d| d as i64),
+                            _=>None,
+                        }).max());
+                        instances.push(InstanceStat {
+                            character:name.into(),realm:realm.into(),name:instance.into(),kind:kind.into(),
+                            difficulty:i.get_str("difficultyName").unwrap_or_default().into(),
+                            progress:i.get_number("progress").unwrap_or_default() as u32,
+                            total:i.get_number("total").unwrap_or_default() as u32, reset,last_visit,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    (mounts,instances)
+}
+
 fn enrich_from_saved_instances(account_path: &Path, char_meta: &mut BTreeMap<String, CompanionCharMeta>) {
     let si_path = account_path.join("SavedVariables").join("SavedInstances.lua");
     let Ok(raw_bytes) = std::fs::read(&si_path) else {
@@ -360,14 +447,15 @@ fn enrich_from_saved_instances(account_path: &Path, char_meta: &mut BTreeMap<Str
         if entry.class_file.is_none() {
             entry.class_file = t.get_str("Class").map(String::from);
         }
-        if entry.level.is_none() {
-            entry.level = t.get_number("Level").map(|n| n.max(0.0) as u32);
+        let newer = t.get_number("LastSeen").is_some_and(|s| s as i64 > entry.last_seen_utc.unwrap_or(0));
+        if newer || entry.level.is_none() {
+            entry.level = t.get_number("Level").filter(|n| *n > 0.0).map(|n| n as u32).or(entry.level);
         }
         if entry.faction.is_none() {
             entry.faction = t.get_str("Faction").map(String::from);
         }
-        if entry.money_copper.is_none() {
-            entry.money_copper = t.get_number("Money").map(|n| n.max(0.0) as u64);
+        if newer || entry.money_copper.is_none() {
+            entry.money_copper = t.get_number("Money").map(|n| n.max(0.0) as u64).or(entry.money_copper);
         }
         if entry.ilvl_equipped.is_none() {
             entry.ilvl_equipped = t.get_number("ILe").or_else(|| t.get_number("IL")).map(|n| n as f32);
@@ -378,7 +466,7 @@ fn enrich_from_saved_instances(account_path: &Path, char_meta: &mut BTreeMap<Str
         if entry.zone_name.is_none() {
             entry.zone_name = t.get_str("Zone").map(String::from);
         }
-        if entry.last_seen_utc.is_none() {
+        if newer || entry.last_seen_utc.is_none() {
             entry.last_seen_utc = t.get_number("LastSeen").map(|n| n as i64);
         }
     }
@@ -595,6 +683,7 @@ pub fn discover_accounts(
         let companion_keys: HashSet<String> = char_meta.keys().cloned().collect();
         enrich_from_saved_instances(&acc_path, &mut char_meta);
         enrich_from_elvui(&acc_path, &mut char_meta);
+        let (mounts, mut instances) = activity(&acc_path, &mut char_meta);
         let account_saved_vars =
             scan_saved_vars_dir(&acc_path.join("SavedVariables"), "SavedVariables");
         let mut total_saved_vars_count = account_saved_vars.len();
@@ -652,6 +741,7 @@ pub fn discover_accounts(
                             zone_name: meta.zone_name,
                             last_seen_utc: meta.last_seen_utc,
                             saved_vars_count: char_sv.len(),
+                            character_files: char_sv,
                             total_bytes: char_bytes,
                             folder_bytes,
                             last_modified_utc,
@@ -670,7 +760,9 @@ pub fn discover_accounts(
             .filter_map(|c| c.money_copper)
             .sum();
 
+        instances.retain(|i| characters.iter().any(|ch| char_lookup_key(&ch.realm,&ch.name) == char_lookup_key(&i.realm,&i.character)));
         accounts.push(AccountSummary {
+            mounts, instances,
             flavor: flavor.to_string(),
             nickname: config.nickname_for(flavor, &account_id).map(String::from),
             account_id,

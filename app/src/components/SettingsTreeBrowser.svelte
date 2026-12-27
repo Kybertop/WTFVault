@@ -1,4 +1,6 @@
 <script lang="ts">
+  import {invoke} from "@tauri-apps/api/core";
+  import {onMount} from "svelte";
   import type { AccountSummary, ClearScope, LuaInspectionResult } from "../lib/types";
   import { clearAddonSettings, inspectSavedVariables } from "../lib/api";
   import { formatBytes } from "../lib/format";
@@ -25,7 +27,43 @@
   let noticeMsg = $state<string | null>(null);
   let confirmClear = $state<{ label: string; scope: ClearScope } | null>(null);
 
-  $effect(() => {
+  let unlocked=$state(false);
+  let draft=$state("");
+  let action=$state<"edit"|"remove"|null>(null);
+  let request=0;
+  let selected=$derived.by(()=>{
+    let nodes=inspection?.roots??[];
+    let current:import("../lib/types").LuaTreeNode|undefined;
+    for(const key of activePath.slice(1)) {
+      current=nodes.find(n=>n.key===key);
+      if(!current) return;
+      nodes=current.children;
+    }
+    return current;
+  });
+  function selectPath(p:string[]) {
+    activePath=[selectedRelPath??"",...p];
+    action=null;
+    const value=selected?.preview??"";
+    draft=selected?.kind==="string" ? value.slice(1,-1) : value;
+  }
+  async function saveNode() {
+    if(!unlocked || !account || !selected || !inspection || !action || wowRunning || loading) return;
+    loading=true;
+    errorMsg=noticeMsg=null;
+    try {
+      await invoke("edit_saved_setting",{flavor:account.flavor,accountId:account.account_id,relPath:selectedRelPath,
+        path:selected.path,revision:inspection.revision,replacement:action==="remove"?null:draft});
+      action=null;
+      unlocked=false;
+      await loadFile(selectedRelPath!);
+      noticeMsg="Saved. Undo is available in Rollback History.";
+      await onMutated();
+    } catch(e) {errorMsg=String(e)}
+    finally {loading=false}
+  }
+
+  onMount(() => {
     if (initialRelPath && account) {
       loadFile(initialRelPath);
     } else if (account && account.account_saved_vars.length > 0 && !selectedRelPath) {
@@ -34,25 +72,32 @@
   });
 
   let filteredFiles = $derived(
-    (account?.account_saved_vars ?? []).filter((f) =>
-      f.name.toLowerCase().includes(search.trim().toLowerCase())
+    [...(account?.account_saved_vars??[]),...(account?.characters??[]).flatMap(ch=>ch.character_files??[])].filter((f) =>
+      f.rel_path.toLowerCase().includes(search.trim().toLowerCase())
     )
   );
 
   async function loadFile(relPath: string) {
     if (!account) return;
+    const token=++request;
+    action=null;
+    unlocked=false;
+    confirmClear=null;
+    inspection=null;
     selectedRelPath = relPath;
     activePath = [relPath];
     loading = true;
     errorMsg = null;
     noticeMsg = null;
     try {
-      inspection = await inspectSavedVariables(account.flavor, account.account_id, relPath);
+      const parsed = await inspectSavedVariables(account.flavor, account.account_id, relPath);
+      if (token===request) inspection=parsed;
     } catch (e) {
+      if(token!==request) return;
       errorMsg = String(e);
       inspection = null;
     } finally {
-      loading = false;
+      if(token===request) loading = false;
     }
   }
 
@@ -102,12 +147,15 @@
       <div class="scroll-fade-y flex-1 p-2 space-y-0.5">
         {#each filteredFiles as sv}
           <button
+            disabled={loading}
             onclick={() => loadFile(sv.rel_path)}
             class="w-full px-2.5 py-1.5 rounded-md flex items-center justify-between gap-2 text-left text-[12px] {selectedRelPath === sv.rel_path
               ? 'bg-[#1D212B] text-[#EDEFF5]'
               : 'text-[#8E95A5] hover:bg-[#161920] hover:text-[#EDEFF5]'}"
           >
-            <span class="font-mono-code truncate">{sv.name}</span>
+            <span class="truncate" title={sv.rel_path}>{sv.name.replace(/\.lua$/i,"")}
+              {#if !sv.rel_path.startsWith("SavedVariables/")}<small class="block text-[#8E95A5]">{sv.rel_path.split("/").slice(0,2).reverse().join(" · ")}</small>{/if}
+            </span>
             <span class="text-[10.5px] text-[#5A6170] tabular-nums shrink-0">{formatBytes(sv.bytes)}</span>
           </button>
         {/each}
@@ -136,6 +184,31 @@
         {/if}
       </div>
 
+      {#if inspection}
+        <div class="p-3 text-xs bg-[#161920] space-y-2 border-b border-white/5">
+          <label><input type="checkbox" disabled={wowRunning||loading} bind:checked={unlocked} onchange={()=>action=null} /> Advanced · I know what I'm doing</label>
+          {#if unlocked && !wowRunning}
+            {#if selected}
+              <div class="break-all text-[#B3BED3]">{selected.path.join(" → ")} · {selected.kind}</div>
+              {#if action}
+                <p class="text-[#E5A93B]">{action==="remove"?"Remove this entry and all its children?":"Save the new value?"} A rollback will be saved.</p>
+                <button class="mr-3 text-[#E55353]" disabled={loading} onclick={saveNode}>Confirm {action}</button>
+                <button onclick={()=>action=null}>Cancel</button>
+              {:else}
+                <div class="flex flex-wrap gap-3 items-center">
+                  {#if selected.kind==="boolean" || selected.kind==="number" || (selected.kind==="string" && !selected.preview.endsWith('..."'))}
+                    <input class="flex-1 rounded bg-[#0B0C0F] p-2 min-w-0" aria-label="New value" bind:value={draft}/>
+                    <button class="text-[#80ABFF]" onclick={()=>action="edit"}>Review edit</button>
+                  {/if}
+                  {#if selected.path.length>1 && !/^\[\d+\]$/.test(selected.key)}
+                    <button class="text-[#E57777]" onclick={()=>action="remove"}>Remove entry</button>
+                  {/if}
+                </div>
+              {/if}
+            {:else}<p>Select an entry in the tree. Encoded sequences can be removed as a whole.</p>{/if}
+          {/if}
+        </div>
+      {/if}
       {#if noticeMsg}
         <div class="mx-4 mt-3 px-3 py-2 rounded-md bg-[#34C77B]/10 border border-[#34C77B]/25 text-[12px] text-[#34C77B]">
           {noticeMsg}
@@ -207,7 +280,7 @@
             {#each inspection.roots as root}
               <LuaNodeRow
                 node={root}
-                onSelectPath={(p) => (activePath = [selectedRelPath ?? "", ...p])}
+                onSelectPath={selectPath}
               />
             {/each}
           </div>

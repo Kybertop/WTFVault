@@ -1,6 +1,6 @@
 local ADDON_NAME, ns = ...
 
-local ADDON_VERSION = "0.2.4"
+local ADDON_VERSION = "0.2.5"
 local SCHEMA_VERSION = 2
 
 local SYNC_CVARS = {
@@ -121,10 +121,22 @@ function ns:ApplyMainTemplateOnFirstLogin()
                 for db in pairs(AceDB.db_registry) do
                     if type(db) == "table" and type(db.sv) == "table" and type(db.sv.profileKeys) == "table" then
                         local targetProfile = db.sv.profileKeys[mainKey]
-                        if type(targetProfile) == "string" and targetProfile ~= "" and type(db.SetProfile) == "function" then
-                            local ok = pcall(db.SetProfile, db, targetProfile)
+                        local copyName = "WTFVault - " .. currentKey
+                        local profiles = db.sv.profiles
+                        if currentKey ~= "" and type(targetProfile) == "string" and targetProfile ~= copyName
+                            and type(profiles) == "table" and type(profiles[targetProfile]) == "table"
+                            and not profiles[copyName] and type(db.SetProfile) == "function"
+                            and type(db.CopyProfile) == "function" and type(db.GetCurrentProfile) == "function" then
+                            local previous = db:GetCurrentProfile()
+                            local ok = pcall(function()
+                                db:SetProfile(copyName)
+                                if db:GetCurrentProfile() ~= copyName then error("Profile unavailable") end
+                                db:CopyProfile(targetProfile)
+                            end)
                             if ok then
                                 appliedCount = appliedCount + 1
+                            else
+                                pcall(db.SetProfile, db, previous)
                             end
                         end
                     end

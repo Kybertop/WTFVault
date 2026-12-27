@@ -1,6 +1,8 @@
 <script lang="ts">
   import type { ArmoryProfile } from "../lib/types";
   import { getArmoryProfile, openExternalUrl } from "../lib/api";
+  import instanceArt from "../lib/instances.json";
+  const art: {raids:Record<string,string>; dungeons:Record<string,string>; seasons:Record<string,string[]>}=instanceArt;
   import CharacterModel3D from "./CharacterModel3D.svelte";
 
   let {
@@ -346,12 +348,14 @@
         {#if activeTab === "overview"}
           <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
             <div class="lg:col-span-7">
+              {#key profile}
               <CharacterModel3D
                 config={profile.model_3d}
                 fallbackRenderUrl={profile.main_render_url}
                 fallbackBgUrl={profile.render_bg_url}
                 characterName={profile.name}
               />
+              {/key}
             </div>
 
             <div class="lg:col-span-5 rounded-xl bg-[#161920] border border-white/[0.08] p-4 flex flex-col max-h-[500px]">
@@ -447,15 +451,18 @@
                 <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-2.5">
                   {#each profile.mp_best_runs as run}
                     <div class="rounded-lg bg-[#161920] border border-white/[0.08] p-3 space-y-1.5">
+                      {#if art.dungeons[run.dungeon] || run.icon_url}
+                        <img src={art.dungeons[run.dungeon] || run.icon_url || ""} alt="" loading="lazy" class="rounded-md object-cover w-full h-20" onerror={(e)=>e.currentTarget.setAttribute("hidden","")} />
+                      {/if}
                       <div class="flex items-center justify-between gap-2">
                         <span class="text-[12px] font-semibold text-[#EDEFF5] truncate" title={run.dungeon}>
-                          {run.short_name || run.dungeon}
+                          {run.dungeon}
                         </span>
                         <span class="px-2 py-0.5 rounded bg-[#5B8DEF]/15 border border-[#5B8DEF]/30 text-[11px] font-mono font-semibold text-[#5B8DEF]">
                           +{run.mythic_level}{"+".repeat(Math.min(run.num_keystone_upgrades, 3))}
                         </span>
                       </div>
-                      <div class="text-[11px] text-[#8E95A5] truncate">{run.dungeon}</div>
+
                       <div class="flex items-center justify-between text-[11px] font-mono pt-1 border-t border-white/[0.05]">
                         <span class="text-[#8E95A5]">{formatDuration(run.clear_time_ms)} / {formatDuration(run.par_time_ms)}</span>
                         <span class="text-[#EDEFF5] font-semibold">{run.score.toFixed(1)}</span>
@@ -489,6 +496,13 @@
                         <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
                           {#each exp.mp_seasons as s}
                             <div class="rounded-md bg-[#111318] border border-white/[0.06] p-2.5 flex flex-col justify-between">
+                              {#if art.seasons[s.slug]}
+                                <div class="flex gap-0.5 overflow-hidden rounded mb-2">
+                                  {#each art.seasons[s.slug] as dungeon}
+                                    {#if art.dungeons[dungeon]}<img src={art.dungeons[dungeon]} loading="lazy" alt="" title={dungeon} class="min-w-0 flex-1 h-12 object-cover" onerror={(e)=>e.currentTarget.setAttribute("hidden","")} />{/if}
+                                  {/each}
+                                </div>
+                              {/if}
                               <div class="text-[11px] text-[#8E95A5]">{s.label}</div>
                               <div
                                 class="text-[16px] font-mono font-semibold tabular-nums mt-1"
@@ -543,7 +557,10 @@
                       {#each exp.raids as raid}
                         <div class="rounded-lg bg-[#111318] border border-white/[0.06] p-3 space-y-2">
                           <div class="flex items-center justify-between gap-2">
-                            <span class="text-[12px] font-medium text-[#EDEFF5] truncate">{raid.name}</span>
+                            {#if art.raids[raid.slug]}
+                              <img class="w-10 h-10 rounded-lg shrink-0" alt="" loading="lazy" src={"https://cdn.raiderio.net/images/wow/icons/large/"+art.raids[raid.slug]+".jpg"} onerror={(e)=>e.currentTarget.setAttribute("hidden","")}/>
+                            {/if}
+                            <span class="flex-1 text-[12px] font-medium text-[#EDEFF5] truncate" title={raid.name}>{raid.name}</span>
                             <span class="px-2 py-0.5 rounded bg-[#1D212B] border border-white/[0.08] text-[11px] font-mono text-[#EDEFF5] shrink-0">
                               {raid.summary || "0/" + raid.total_bosses}
                             </span>

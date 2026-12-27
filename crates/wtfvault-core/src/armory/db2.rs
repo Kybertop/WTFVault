@@ -267,13 +267,13 @@ impl AppearanceDb {
         transmog_item_id: Option<u32>,
         item_id: Option<u32>,
     ) -> Option<u32> {
-        if let Some(mid) = modified_appearance_id.filter(|&v| v > 0) {
-            if let Some(&d) = self.by_modified_appearance_id.get(&mid) {
+        if let Some(tid) = transmog_item_id.filter(|&v| v > 0) {
+            if let Some(&d) = self.by_item_id.get(&tid) {
                 return Some(d);
             }
         }
-        if let Some(tid) = transmog_item_id.filter(|&v| v > 0) {
-            if let Some(&d) = self.by_item_id.get(&tid) {
+        if let Some(mid) = modified_appearance_id.filter(|&v| v > 0) {
+            if let Some(&d) = self.by_modified_appearance_id.get(&mid) {
                 return Some(d);
             }
         }

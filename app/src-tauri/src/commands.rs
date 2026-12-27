@@ -38,7 +38,7 @@ use wtfvault_core::{
     CloudAccountSummary, CloudDeleteResult,
 };
 
-pub const EMBEDDED_ADDON_VERSION: &str = "0.2.4";
+pub const EMBEDDED_ADDON_VERSION: &str = "0.2.5";
 
 pub const ADDON_FILES: &[(&str, &str)] = &[
     ("WTFVault.toc", include_str!("../../../addon/WTFVault/WTFVault.toc")),
@@ -107,6 +107,7 @@ pub struct AppBootstrapState {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct LuaInspectionResult {
+    pub revision: String,
     pub file_path: PathBuf,
     pub file_bytes: u64,
     pub roots: Vec<LuaTreeNode>,
@@ -407,6 +408,61 @@ pub async fn scan_flavor_addons(
     Ok(scan_addons_dir(&wow_root.join(flavor)))
 }
 
+fn setting_file(root:&std::path::Path, flavor:&str, id:&str, rel:&str) -> Result<PathBuf,String> {
+    let parts:Vec<_>=rel.split('/').collect();
+    if !matches!(parts.as_slice(), ["SavedVariables",_] | [_,_,"SavedVariables",_])
+        || !rel.to_lowercase().ends_with(".lua") {
+        return Err("Choose a SavedVariables file.".into());
+    }
+    let mut file=root.to_path_buf();
+    for part in [flavor,"WTF","Account",id].into_iter().chain(parts) {
+        if part.is_empty() || part.ends_with(['.',' ']) || part.contains(['/', '\\', ':','\0']) {
+            return Err("Invalid component.".into());
+        }
+        file.push(part);
+        if std::fs::symlink_metadata(&file).map_err(map_err)?.file_type().is_symlink() {
+            return Err("Linked directories cannot be edited.".into());
+        }
+    }
+    if !file.is_file() || !file.canonicalize().map_err(map_err)?.starts_with(root.canonicalize().map_err(map_err)?) {
+        return Err("File outside the installation.".into());
+    }
+    Ok(file)
+}
+
+#[tauri::command]
+pub async fn edit_saved_setting(
+    state: State<'_,Arc<AppState>>, flavor:String, account_id:String, rel_path:String,
+    path:Vec<String>, revision:String, replacement:Option<String>,
+) -> Result<String,String> {
+    let _operation=state.operation.lock().await;
+    let (cfg,_,data)=state.snapshot_context().await;
+    let root=cfg.wow_root.ok_or("Choose a WoW installation.")?;
+    let file=setting_file(&root,&flavor,&account_id,&rel_path)?;
+    let raw=std::fs::read_to_string(&file).map_err(map_err)?;
+    if wtfvault_core::storage::crypto::sha256_hex(raw.as_bytes())!=revision {
+        return Err("File changed. Reopen it before editing.".into());
+    }
+    let output=wtfvault_core::lua_parser::parser::edit_setting(&raw,&path,replacement.as_deref()).map_err(map_err)?;
+    if output==raw {return Err("Value unchanged.".into())}
+    let id=chrono::Utc::now().format("%Y%m%dT%H%M%S%fZ_edit").to_string();
+    let dir=data.join("rollbacks").join(&id);
+    let rel=format!("WTF/Account/{account_id}/{rel_path}");
+    let receipt=RollbackReceipt {
+        rollback_id:id.clone(),created_utc:chrono::Utc::now(),flavor:flavor.clone(),account_id,
+        source_manifest_hash:format!("edit:{revision}"),target_flavor_root:root.join(&flavor),
+        backup_dir:dir.clone(),restored_files:vec![rel.clone()],backed_up_files:vec![rel.clone()],skipped_locked_files:vec![]
+    };
+    if SysinfoProcessChecker.running_wow_process().is_some() {return Err("Close WoW before editing.".into())}
+    atomic_write_bytes(&dir.join("files").join(&rel),raw.as_bytes()).map_err(map_err)?;
+    atomic_write_bytes(&dir.join("receipt.json"),&serde_json::to_vec_pretty(&receipt).map_err(map_err)?).map_err(map_err)?;
+    if std::fs::read_to_string(&file).map_err(map_err)?!=raw || SysinfoProcessChecker.running_wow_process().is_some() {
+        return Err("File changed or WoW started. Edit cancelled.".into());
+    }
+    atomic_write_bytes(&file,output.as_bytes()).map_err(map_err)?;
+    Ok(id)
+}
+
 #[tauri::command]
 pub async fn inspect_saved_variables(
     state: State<'_, Arc<AppState>>,
@@ -418,16 +474,7 @@ pub async fn inspect_saved_variables(
     let wow_root = cfg
         .wow_root
         .ok_or_else(|| "WoW installation path is not configured".to_string())?;
-    let mut target = wow_root
-        .join(&flavor)
-        .join("WTF")
-        .join("Account")
-        .join(&account_id);
-    for part in rel_path.split('/') {
-        if !part.is_empty() && part != "." && part != ".." {
-            target.push(part);
-        }
-    }
+    let target = setting_file(&wow_root,&flavor,&account_id,&rel_path)?;
     let meta = std::fs::metadata(&target).map_err(map_err)?;
     let raw_bytes = std::fs::read(&target).map_err(map_err)?;
     let raw = String::from_utf8_lossy(&raw_bytes);
@@ -435,10 +482,11 @@ pub async fn inspect_saved_variables(
     let profiles = detect_profiles(&vars);
     let roots = vars
         .iter()
-        .map(|(k, v)| v.to_tree_node(k.clone(), vec![k.clone()], 4))
+        .map(|(k, v)| v.to_tree_node(k.clone(), vec![k.clone()], 8))
         .collect();
 
     Ok(LuaInspectionResult {
+        revision: wtfvault_core::storage::crypto::sha256_hex(&raw_bytes),
         file_path: target,
         file_bytes: meta.len(),
         roots,
@@ -464,16 +512,7 @@ pub async fn clear_addon_settings_cmd(
     let wow_root = cfg
         .wow_root
         .ok_or_else(|| "WoW installation path is not configured".to_string())?;
-    let mut target = wow_root
-        .join(&flavor)
-        .join("WTF")
-        .join("Account")
-        .join(&account_id);
-    for part in rel_path.split('/') {
-        if !part.is_empty() && part != "." && part != ".." {
-            target.push(part);
-        }
-    }
+    let target = setting_file(&wow_root,&flavor,&account_id,&rel_path)?;
     clear_addon_settings(&target, &data_dir.join("rollbacks"), scope).map_err(map_err)
 }
 

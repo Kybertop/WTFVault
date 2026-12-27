@@ -240,7 +240,7 @@
               <div class="grid grid-cols-2 gap-x-3 gap-y-1 pt-1 text-[11.5px] text-[#8E95A5] tabular-nums">
                 <div>Source PC: <span class="text-[#EDEFF5]">{sourcePcName}</span></div>
                 <div>Files: <span class="text-[#EDEFF5]">{diff.cloud_saved_vars_count}</span></div>
-                <div class="col-span-2">Uploaded: <span class="text-[#EDEFF5]">{formatTimestamp(diff.cloud_timestamp_utc)}</span></div>
+                <div class="col-span-2">Cloud saved: <span class="text-[#EDEFF5]">{formatTimestamp(diff.cloud_timestamp_utc)}</span></div>
                 <div>Size: <span class="text-[#EDEFF5]">{formatBytes(diff.cloud_bytes)}</span></div>
               </div>
             {/if}
@@ -301,7 +301,7 @@
             <div class="grid grid-cols-2 gap-x-3 gap-y-1 pt-1 text-[11.5px] text-[#8E95A5] tabular-nums">
               <div>Local PC: <span class="text-[#EDEFF5]">This PC</span></div>
               <div>Files: <span class="text-[#EDEFF5]">{diff.local_saved_vars_count}</span></div>
-              <div class="col-span-2">Scanned: <span class="text-[#EDEFF5]">{formatTimestamp(diff.local_timestamp_utc)}</span></div>
+              <div class="col-span-2">Latest WTF write: <span class="text-[#EDEFF5]">{formatTimestamp(diff.local_timestamp_utc)}</span></div>
               <div>Size: <span class="text-[#EDEFF5]">{formatBytes(diff.local_bytes)}</span></div>
             </div>
 

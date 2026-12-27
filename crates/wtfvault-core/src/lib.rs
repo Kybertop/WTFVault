@@ -361,12 +361,16 @@ pub async fn compare_account_with_cloud(
         None => None,
     };
     let base_hash = config.base_manifest_hash(flavor, account_id);
+    let latest_write = built.manifest.files.keys()
+        .filter(|rel| rel.starts_with("WTF/"))
+        .filter_map(|rel| std::fs::metadata(wow_root.join(flavor).join(rel)).ok()?.modified().ok()).max();
     let mut diff = compute_sync_diff(
         &built.manifest,
         cloud_entry,
         cloud_manifest.as_ref(),
         base_hash,
     );
+    if let Some(time) = latest_write { diff.local_timestamp_utc = time.into(); }
     // A portable restore deliberately preserves local GPU / monitor settings.
     if let (Some(last), Some(base), Some(remote)) = (config.account_sync_states.get(&key), base_hash, cloud_entry) {
         if last.last_snapshot_hash == diff.local_hash && last.provider == provider.display_name() {
@@ -512,6 +516,7 @@ pub async fn backup_account_with_options(
 
     if let Some(cloud_entry) = index.accounts.get(&key) {
         let up_to_date = !options.force_overwrite
+            && cloud_entry.nickname.as_deref() == config.nickname_for(flavor,account_id)
             && accounts_to_prune.is_empty()
             && cloud_entry.latest_manifest_hash == built.manifest.manifest_hash
             && (!options.clean_replace || cloud_entry.history.len() <= 1);
@@ -992,6 +997,11 @@ pub async fn restore_account_from_cloud_with_progress(
     // Record cloud manifest hash as our base AND compute restored local hash so auto-sync never treats restored files as dirty
     let synced_hash = build_local_snapshot(wow_root, flavor, account_id, config, crypto.is_enabled())
         ?.manifest.manifest_hash;
+    if config.nickname_for(flavor,account_id).is_none() {
+        if let Some(alias) = &entry.nickname {
+            config.set_nickname(flavor,account_id,alias.clone());
+        }
+    }
     let seeded = config.applied_template_characters.entry(key.clone()).or_default();
     for path in manifest.files.keys() {
         let parts: Vec<_> = path.split('/').collect();

@@ -136,7 +136,11 @@
     statusMsg = null;
     try {
       if (selectedRoot.trim()) {
-        await updateSettings({ wow_root: selectedRoot.trim() });
+        const root=selectedRoot.trim();
+        await updateSettings({ wow_root:root });
+        if(bootstrap.config.auto_install_addon && activeInstall?.flavors.some(f=>f.id==="_retail_") && !bootstrap.running_wow_process){
+          await installCompanionAddon(root,"_retail_");
+        }
         await onRefresh();
       }
       step = 2;
@@ -395,7 +399,7 @@
                 {/if}
               </div>
               <p class="mt-1 text-[12px] text-[#8E95A5]">
-                Captures character class/level/spec, Edit Mode layouts, Talent loadouts, and the populated integrity marker. Never modifies your existing WTF files.
+                Bundled with WTFVault. Close WoW to install it during setup.
               </p>
             </div>
             <button

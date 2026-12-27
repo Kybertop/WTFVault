@@ -26,7 +26,10 @@
     { id: "EmoteRoar", label: "Roar" },
   ];
 
-  let viewMode = $state<"3d" | "2d">("3d");
+  let viewMode = $state<"3d" | "2d">("2d");
+  let hasOutfit = $derived(Boolean(config?.items.some(([slot,id])=>[5,20,19].includes(slot)&&id>0)
+    && config?.items.some(([slot,id])=>[7,20].includes(slot)&&id>0)));
+  let stopWatching = () => {};
   let loading3d = $state(false);
   let error3d = $state<string | null>(null);
   let activeAnim = $state("Stand");
@@ -54,6 +57,8 @@
 
   function ensureZamViewerLoaded(contentPath: string): Promise<void> {
     const w = window as any;
+    // ZamModelViewer still uses $.isArray when attaching equipment. jQuery 4 removed it.
+    Object.assign(jQuery, { isArray: Array.isArray });
     w.$ = jQuery;
     w.jQuery = jQuery;
     w.CONTENT_PATH = contentPath;
@@ -128,6 +133,7 @@
   }
 
   function destroyViewer() {
+    stopWatching();
     if (resizeObserver) {
       resizeObserver.disconnect();
       resizeObserver = null;
@@ -190,6 +196,27 @@
       const w = Math.max(containerEl.clientWidth || 420, 260);
       const h = Math.max(containerEl.clientHeight || 480, 320);
 
+      const pending = new Set(cfg.items.filter(([slot])=>[5,7,19,20].includes(slot)).map(([,id])=>id));
+      const events = jQuery(document);
+      let settle: ReturnType<typeof setTimeout>;
+      const deadline = setTimeout(()=>{
+        if(token===initToken) error3d="Equipment did not load";
+      }, 18000);
+      stopWatching = () => {
+        events.off(".vaultGear");
+        clearTimeout(deadline);
+        clearTimeout(settle);
+      };
+      events.on("ajaxSuccess.vaultGear", (_event, _xhr, options) => {
+        const match = options.url?.match(/\/meta\/armor\/\d+\/(\d+)\.json/);
+        if (!match || !pending.delete(Number(match[1])) || pending.size) return;
+        settle = setTimeout(()=>{
+          if(token!==initToken) return;
+          stopWatching();
+          if (!containerEl?.querySelector("canvas")) error3d="Renderer unavailable";
+          else loading3d=false;
+        },900);
+      });
       const viewer = new (window as any).ZamModelViewer({
         type: 2,
         hd: true,
@@ -203,7 +230,8 @@
         charCustomization: {
           options: defaultOptions,
         },
-        items: cfg.items ?? [],
+        cls: cfg.class_id,
+        items: cfg.items.map(([slot,id])=>[slot,id]),
       });
 
       viewerInstance = viewer;
@@ -225,12 +253,7 @@
       });
       resizeObserver.observe(containerEl);
 
-      // Give WebGL a brief moment to initialize the first frame
-      setTimeout(() => {
-        if (token === initToken) {
-          loading3d = false;
-        }
-      }, 650);
+
     } catch (err) {
       if (token === initToken) {
         loading3d = false;
@@ -325,15 +348,15 @@
   ></div>
 
   <!-- 3D WebGL Container -->
-  {#if viewMode === "3d" && config && !error3d}
+  {#if viewMode === "3d" && config && hasOutfit && !error3d}
     <div
       bind:this={containerEl}
       class="absolute inset-0 w-full h-full cursor-grab active:cursor-grabbing z-10 {loading3d ? 'opacity-0' : 'opacity-100'} transition-opacity duration-300"
     ></div>
   {/if}
 
-  <!-- 2D Render Layer (shown in 2D mode, while 3D loads, or on error fallback) -->
-  {#if viewMode === "2d" || !config || loading3d || error3d}
+  <!-- Armory render Layer (shown in 2D mode, while 3D loads, or on error fallback) -->
+  {#if viewMode === "2d" || !config || loading3d || error3d || !hasOutfit}
     <div class="absolute inset-0 flex items-center justify-center z-0 pointer-events-none p-4">
       {#if effectiveRenderUrl}
         <img
@@ -351,8 +374,9 @@
   <div class="relative z-20 flex items-center justify-between p-3 pointer-events-none">
     <div class="inline-flex items-center rounded-lg bg-[#111318]/90 backdrop-blur border border-white/[0.08] p-0.5 pointer-events-auto">
       <button
-        onclick={() => (viewMode = "3d")}
-        disabled={!config}
+        onclick={retry3D}
+        title={hasOutfit ? "Rotate character" : "Incomplete outfit data. Showing the Armory render."}
+        disabled={!config || !hasOutfit}
         class="px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors {viewMode === '3d' && !error3d
           ? 'bg-[#5B8DEF] text-[#0B0C0F]'
           : 'text-[#8E95A5] hover:text-[#EDEFF5] disabled:opacity-40'}"
@@ -393,7 +417,7 @@
   </div>
 
   <!-- Bottom Interactive Toolbar (3D mode) -->
-  {#if viewMode === "3d" && config && !error3d}
+  {#if viewMode === "3d" && config && hasOutfit && !error3d}
     <div class="relative z-20 p-3 flex flex-wrap items-center justify-between gap-2 bg-gradient-to-t from-[#0B0C0F]/95 via-[#0B0C0F]/70 to-transparent">
       <div class="flex items-center gap-1.5 flex-wrap">
         <select

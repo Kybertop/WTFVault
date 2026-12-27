@@ -157,6 +157,7 @@ export interface SavedVarFileInfo {
 }
 
 export interface CharacterSummary {
+  character_files?: SavedVarFileInfo[];
   name: string;
   realm: string;
   class_file: string | null;
@@ -177,7 +178,14 @@ export interface CharacterSummary {
   days_inactive: number | null;
 }
 
+export interface MountStat { id:number; km:number; seconds:number; summons:number }
+export interface InstanceStat {
+  character:string; realm:string; name:string; kind:string; difficulty:string;
+  progress:number; total:number; reset:number; last_visit:number|null
+}
 export interface AccountSummary {
+  mounts?: MountStat[];
+  instances?: InstanceStat[];
   flavor: string;
   account_id: string;
   nickname: string | null;
@@ -228,6 +236,7 @@ export interface DetectedProfileInfo {
 }
 
 export interface LuaInspectionResult {
+  revision:string;
   file_path: string;
   file_bytes: number;
   roots: LuaTreeNode[];

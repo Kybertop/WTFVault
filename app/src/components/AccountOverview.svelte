@@ -52,6 +52,19 @@
 
   let charQuery = $state("");
   let sortBy = $state<CharSortKey>("realm");
+  let stars = $state<Record<string,boolean>>({});
+  try { stars = JSON.parse(localStorage.getItem("favoriteCharacters") || "{}") ?? {}; } catch {}
+  function starId(ch:CharacterSummary) { return JSON.stringify([account?.flavor,account?.account_id,ch.realm,ch.name]); }
+  function rank(ch:CharacterSummary) { return isMainTemplateChar(ch) ? 0 : stars[starId(ch)] ? 1 : 2; }
+  function favorite(ch:CharacterSummary) {
+    const key=starId(ch);
+    stars[key]=!stars[key];
+    localStorage.setItem("favoriteCharacters",JSON.stringify(stars));
+  }
+  let instanceFilter=$state("active");
+  let instanceRows=$derived((account?.instances??[]).filter(i=>i.reset*1000>Date.now() && (
+    instanceFilter==="active" || (instanceFilter==="today" ? i.last_visit && new Date(i.last_visit*1000).toDateString()===new Date().toDateString()
+    : i.reset*1000 < Date.now()+86400000))).sort((a,b)=>a.reset-b.reset));
   let groupByRealm = $state(true);
   let realmFilter = $state<string>("all");
   let ghostMode = $state<GhostMode>("active");
@@ -63,6 +76,9 @@
   // Copy Character Settings Modal state
   let showCopyModal = $state(false);
   let copySourceKey = $state("");
+  let prepareNew=$state(false);
+  let newName=$state("");
+  let newRealm=$state("");
   let copyTargetKey = $state("");
   let copyBusy = $state(false);
   let copyBanner = $state<{ tone: "emerald" | "crimson"; text: string } | null>(null);
@@ -88,7 +104,7 @@
   }
 
   function isInactiveOverYear(c: CharacterSummary): boolean {
-    if (isMainTemplateChar(c)) return false;
+    if (rank(c)<2) return false;
     if (c.days_inactive !== null) return c.days_inactive > 365;
     return !c.seen_by_addon;
   }
@@ -111,6 +127,7 @@
 
   function sortChars(list: CharacterSummary[]): CharacterSummary[] {
     return [...list].sort((a, b) => {
+      if(rank(a)!==rank(b)) return rank(a)-rank(b);
       if (sortBy === "realm") return a.realm.localeCompare(b.realm) || a.name.localeCompare(b.name);
       if (sortBy === "name") return a.name.localeCompare(b.name);
       if (sortBy === "level") return (b.level ?? 0) - (a.level ?? 0) || a.name.localeCompare(b.name);
@@ -158,7 +175,7 @@
       arr.push(ch);
       map.set(ch.realm, arr);
     }
-    return [...map.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+    return [...map.entries()].sort((a, b) => rank(a[1][0])-rank(b[1][0]) || a[0].localeCompare(b[0]));
   });
 
   function isMainTemplateChar(c: CharacterSummary): boolean {
@@ -224,7 +241,10 @@
   }
 
   function openCopyFor(targetChar?: CharacterSummary) {
-    if (!account || account.characters.length < 2) return;
+    if (!account || !account.characters.length) return;
+    prepareNew=account.characters.length===1;
+    newName="";
+    newRealm=mainCharTemplate?.realm||account.characters[0].realm;
     copyBanner = null;
     if (mainCharTemplate) {
       copySourceKey = mainCharTemplate.realm + "::" + mainCharTemplate.character_name;
@@ -275,6 +295,10 @@
   }
 
   async function executeCopySettings() {
+    if (prepareNew && account) {
+      if(!/^\p{L}{2,12}$/u.test(newName)||!newRealm||account.characters.some(ch=>ch.realm===newRealm&&ch.name.toLowerCase()===newName.toLowerCase()))return;
+      copyTargetKey=newRealm+"::"+newName[0].toUpperCase()+newName.slice(1).toLowerCase();
+    }
     if (!account || !copySourceKey || !copyTargetKey || copySourceKey === copyTargetKey) return;
     const [srcRealm, srcChar] = copySourceKey.split("::");
     const [dstRealm, dstChar] = copyTargetKey.split("::");
@@ -334,7 +358,7 @@
             {account.nickname || account.account_id}
           </h1>
           <span class="px-2 py-0.5 rounded bg-[#161920] border border-white/[0.06] font-mono-code text-[11px] text-[#8E95A5]">
-            {account.flavor}
+            {account.flavor.replaceAll("_","")}
           </span>
           {#if isMainAccount}
             <span class="px-2 py-0.5 rounded bg-[#5B8DEF]/15 border border-[#5B8DEF]/40 text-[10.5px] font-semibold text-[#5B8DEF]">
@@ -343,12 +367,12 @@
           {/if}
           {#if syncState}
             <span class="px-2 py-0.5 rounded bg-[#34C77B]/10 border border-[#34C77B]/25 text-[11px] text-[#34C77B]">
-              Synced ({syncState.provider}) - {formatSyncDate(syncState.last_synced_utc)}
+              Last sync ({syncState.provider}) - {formatSyncDate(syncState.last_synced_utc)}
             </span>
           {/if}
         </div>
         <p class="mt-1 font-mono-code text-[11.5px] text-[#5A6170]">
-          ID: {account.account_id} | {account.characters.length} character folders | {account.total_saved_vars_count} SavedVariables | {formatBytes(account.total_bytes)}
+          {account.characters.length} character folders | {account.total_saved_vars_count} SavedVariables | {formatBytes(account.total_bytes)}
         </p>
       </div>
 
@@ -397,7 +421,7 @@
           {account.total_money_copper > 0 ? formatGold(account.total_money_copper) : "--"}
         </div>
         <div class="mt-0.5 text-[10.5px] text-[#5A6170]">
-          {account.total_money_copper > 0 ? "Sum of logged-in characters" : "Log in once with WTFVault addon"}
+          {account.total_money_copper > 0 ? "Last recorded per character" : "Log in once with WTFVault addon"}
         </div>
       </div>
 
@@ -434,6 +458,25 @@
       </div>
     </div>
 
+    {#if account.account_saved_vars.some(f=>f.name==="Super Instance Tracker.lua")}
+      <details class="vault-card rounded-lg p-4 text-xs">
+        <summary class="cursor-pointer font-semibold">Instance lockouts · {account.instances?.length??0} active</summary>
+        <div class="flex flex-wrap gap-2 my-3">
+          {#each [["active","Active"],["today","Visited today"],["reset","Reset within 24h"]] as choice}
+            <button class="px-3 py-1.5 rounded {instanceFilter===choice[0]?'bg-[#26426a]':'bg-white/5'}" onclick={()=>instanceFilter=choice[0]}>{choice[1]}</button>
+          {/each}
+        </div>
+        <div class="max-h-60 overflow-auto">
+          {#each instanceRows as inst}
+            <div class="grid grid-cols-4 items-center gap-2 border-t border-white/5 py-2">
+              <span>{inst.character} · {inst.realm}</span><span>{inst.name}</span>
+              <span class="text-[#80ABFF]">{inst.difficulty||inst.kind} {inst.total ? inst.progress+"/"+inst.total : ""}</span>
+              <span class="text-right text-[#A7AEBC]">Resets {new Date(inst.reset*1000).toLocaleString()}</span>
+            </div>
+          {:else}<p class="text-[#8E95A5]">No matching saved lockouts.</p>{/each}
+        </div>
+      </details>
+    {/if}
     <!-- Characters Toolbar: Search + Ghost Cleanup + Sort + Group -->
     <section class="space-y-3">
       <div class="flex flex-wrap items-center justify-between gap-2.5">
@@ -522,7 +565,7 @@
               Armory Lookup
             </button>
           {/if}
-          {#if account.characters.length >= 2}
+          {#if account.characters.length >= 1}
             <button
               disabled={wowRunning || copyBusy}
               onclick={() => openCopyFor()}
@@ -659,6 +702,10 @@
                       </span>
                       <span class="text-[#5A6170] ml-auto">{formatBytes(ch.folder_bytes)}</span>
                     </div>
+                    <div class="flex items-center justify-between gap-2 text-[11px]">
+                      <span class="text-[#8E95A5]">{ch.last_seen_utc ? new Date(ch.last_seen_utc*1000).toLocaleString() : "No recorded login"}</span>
+                      <button aria-pressed={Boolean(stars[starId(ch)])} title="Favorite" class="text-base text-[#E5B84B]" onclick={()=>favorite(ch)}>{stars[starId(ch)]?"★":"☆"}</button>
+                    </div>
                     {#if hasNoCharacterInfo(ch)}
                       <div
                         class="text-[10.5px] text-[#E5A93B]/85 leading-snug"
@@ -698,7 +745,7 @@
 
                     <div class="pt-1.5 border-t border-white/[0.04] flex items-center justify-between gap-2 text-[11px]">
                       <button
-                        disabled={copyBusy}
+                        disabled={wowRunning || copyBusy}
                         onclick={() => handleSetMainTemplate(ch, true)}
                         class="text-[#8E95A5] hover:text-[#5B8DEF]"
                       >
@@ -765,7 +812,11 @@
                 </span>
                 <span class="text-[#5A6170] ml-auto">{formatBytes(ch.folder_bytes)}</span>
               </div>
-              {#if hasNoCharacterInfo(ch)}
+              <div class="flex items-center justify-between gap-2 text-[11px]">
+                      <span class="text-[#8E95A5]">{ch.last_seen_utc ? new Date(ch.last_seen_utc*1000).toLocaleString() : "No recorded login"}</span>
+                      <button aria-pressed={Boolean(stars[starId(ch)])} title="Favorite" class="text-base text-[#E5B84B]" onclick={()=>favorite(ch)}>{stars[starId(ch)]?"★":"☆"}</button>
+                    </div>
+                    {#if hasNoCharacterInfo(ch)}
                 <div
                   class="text-[10.5px] text-[#E5A93B]/85 leading-snug"
                   title="Log in on this character with the WTFVault companion addon enabled to capture gold, level, ilvl, and last-played date."
@@ -804,7 +855,7 @@
 
               <div class="pt-1.5 border-t border-white/[0.04] flex items-center justify-between gap-2 text-[11px]">
                 <button
-                  disabled={copyBusy}
+                  disabled={wowRunning || copyBusy}
                   onclick={() => handleSetMainTemplate(ch, true)}
                   class="text-[#8E95A5] hover:text-[#5B8DEF]"
                 >
@@ -910,6 +961,12 @@
           </div>
 
           <div class="space-y-2">
+            <label class="block text-xs"><input type="checkbox" bind:checked={prepareNew}/> Prepare a new character before first login</label>
+            {#if prepareNew}
+              <select class="bg-[#161920] p-2 text-xs" bind:value={newRealm}>{#each uniqueRealms as r}<option>{r}</option>{/each}</select>
+              <input class="bg-[#161920] p-2 text-xs" placeholder="Exact character name" bind:value={newName} maxlength={12}/>
+              <p class="text-xs text-[#8E95A5]">Only use a name you created on this realm. WoW must be closed.</p>
+            {:else}
             <label for="copy-dst" class="block text-[11.5px] text-[#8E95A5]">Target Character (copy TO)</label>
             <select
               id="copy-dst"
@@ -920,6 +977,7 @@
                 <option value={charKey(c)}>{c.name} - {c.realm} ({c.class_file ?? "Char"})</option>
               {/each}
             </select>
+            {/if}
           </div>
         </div>
 
@@ -931,7 +989,7 @@
             Cancel
           </button>
           <button
-            disabled={wowRunning || copyBusy || !copySourceKey || !copyTargetKey || copySourceKey === copyTargetKey}
+            disabled={wowRunning || copyBusy || !copySourceKey || (prepareNew ? !/^\p{L}{2,12}$/u.test(newName)||!newRealm||account.characters.some(ch=>ch.realm===newRealm&&ch.name.toLowerCase()===newName.toLowerCase()) : !copyTargetKey || copySourceKey === copyTargetKey)}
             onclick={executeCopySettings}
             class="px-4 py-1.5 rounded-md bg-[#5B8DEF] hover:bg-[#4C7EE0] text-[12px] font-medium text-[#0B0C0F] disabled:opacity-50"
           >

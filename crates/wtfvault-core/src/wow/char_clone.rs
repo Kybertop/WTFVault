@@ -27,9 +27,6 @@ pub struct CharCloneResult {
     pub rollback_dir: PathBuf,
 }
 
-fn lua_escape_str(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('"', "\\\"")
-}
 
 fn profile_key_variants(char_name: &str, realm: &str) -> Vec<String> {
     let mut out = vec![format!("{char_name} - {realm}")];
@@ -49,122 +46,13 @@ pub fn clone_profile_keys_in_lua(
     target_char: &str,
     target_realm: &str,
 ) -> Option<String> {
-    let pk_marker = "[\"profileKeys\"]";
-    let mut search_from = 0usize;
-    let mut output = raw.to_string();
-    let mut changed = false;
-
-    let src_variants = profile_key_variants(source_char, source_realm);
-    let target_key = format!("{target_char} - {target_realm}");
-    let target_key_escaped = lua_escape_str(&target_key);
-
-    while let Some(rel_pos) = output[search_from..].find(pk_marker) {
-        let marker_pos = search_from + rel_pos;
-        let after_marker = marker_pos + pk_marker.len();
-        let Some(open_rel) = output[after_marker..].find('{') else {
-            break;
-        };
-        let open_pos = after_marker + open_rel;
-
-        let bytes = output.as_bytes();
-        let mut depth = 0i32;
-        let mut in_str = false;
-        let mut escaped = false;
-        let mut close_pos = None;
-        for i in open_pos..bytes.len() {
-            let b = bytes[i];
-            if in_str {
-                if escaped {
-                    escaped = false;
-                } else if b == b'\\' {
-                    escaped = true;
-                } else if b == b'"' {
-                    in_str = false;
-                }
-            } else if b == b'"' {
-                in_str = true;
-            } else if b == b'{' {
-                depth += 1;
-            } else if b == b'}' {
-                depth -= 1;
-                if depth == 0 {
-                    close_pos = Some(i);
-                    break;
-                }
-            }
-        }
-        let Some(close_pos) = close_pos else {
-            break;
-        };
-
-        let block = &output[open_pos + 1..close_pos];
-        let mut matched_profile: Option<String> = None;
-
-        for line in block.lines() {
-            let trimmed = line.trim();
-            for sv in &src_variants {
-                let prefix = format!("[\"{}\"]", lua_escape_str(sv));
-                if let Some(rest) = trimmed.strip_prefix(&prefix) {
-                    if let Some(eq_idx) = rest.find('=') {
-                        let rhs = rest[eq_idx + 1..].trim().trim_end_matches(',').trim();
-                        if rhs.starts_with('"') && rhs.ends_with('"') && rhs.len() >= 2 {
-                            matched_profile = Some(rhs[1..rhs.len() - 1].to_string());
-                            break;
-                        }
-                    }
-                }
-            }
-            if matched_profile.is_some() {
-                break;
-            }
-        }
-
-        if let Some(profile_val) = matched_profile {
-            let target_prefix = format!("[\"{target_key_escaped}\"]");
-            let new_entry_line = format!("\t\t{target_prefix} = \"{profile_val}\",");
-
-            let mut new_block_lines: Vec<String> = Vec::new();
-            let mut replaced = false;
-            for line in block.lines() {
-                if line.trim_start().starts_with(&target_prefix) {
-                    let indent: String = line.chars().take_while(|c| c.is_whitespace()).collect();
-                    new_block_lines.push(format!("{indent}{target_prefix} = \"{profile_val}\","));
-                    replaced = true;
-                } else {
-                    new_block_lines.push(line.to_string());
-                }
-            }
-
-            let new_block = if replaced {
-                let mut joined = new_block_lines.join("\n");
-                if block.ends_with('\n') {
-                    joined.push('\n');
-                }
-                joined
-            } else {
-                let mut b = block.to_string();
-                if !b.ends_with('\n') {
-                    b.push('\n');
-                }
-                b.push_str(&new_entry_line);
-                b.push('\n');
-                b
-            };
-
-            let old_len = close_pos - (open_pos + 1);
-            output.replace_range(open_pos + 1..close_pos, &new_block);
-            changed = true;
-            search_from = close_pos + 1 + new_block.len() - old_len;
-        } else {
-            search_from = close_pos + 1;
-        }
+    let sources = profile_key_variants(source_char, source_realm);
+    let target = format!("{target_char} - {target_realm}");
+    if sources.iter().any(|name| name.eq_ignore_ascii_case(&target)) {
+        return None;
     }
-
-    if changed {
-        Some(output)
-    } else {
-        None
-    }
+    // Never link a new character back to the main profile if cloning fails.
+    crate::lua_parser::parser::independent_profiles(raw, &sources, &target)
 }
 
 pub fn copy_character_settings(
@@ -220,7 +108,7 @@ pub fn copy_character_settings(
         .chars()
         .map(|c| if c.is_alphanumeric() { c } else { '_' })
         .collect();
-    let rollback_dir = rollback_base_dir.join(format!("char_clone_{ts}_{safe_realm}_{safe_char}"));
+    let rollback_dir = rollback_base_dir.join(format!("char_clone_{ts}_{safe_realm}_{safe_char}_{}",uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&rollback_dir)?;
 
     if dst_dir.is_dir() {
@@ -262,6 +150,7 @@ pub fn copy_character_settings(
             if p.extension().and_then(|e| e.to_str()) != Some("lua") {
                 continue;
             }
+            if p.file_name().is_some_and(|s| s=="WTFVault.lua") { continue; }
             if let Some(fname) = p.file_name() {
                 let data = std::fs::read(&p)?;
                 atomic_write_bytes(&dst_sv.join(fname), &data)?;
@@ -697,8 +586,10 @@ ElvDB = {
         );
         assert!(dst.join("SavedVariables/WeakAuras.lua").is_file());
         let updated_elv = std::fs::read_to_string(acc_sv.join("ElvUI.lua")).unwrap();
-        assert!(updated_elv.contains("[\"NewAlt - Twisting Nether\"] = \"KyberMain\""));
+        assert!(updated_elv.contains("[\"NewAlt - Twisting Nether\"] = \"WTFVault - NewAlt - Twisting Nether\""));
         assert!(updated_elv.contains("[\"Kayle - Silvermoon\"] = \"KyberMain\""));
+        assert!(clone_profile_keys_in_lua(&updated_elv,"Kayle","Silvermoon","NewAlt","Twisting Nether").is_none());
+        assert_eq!(updated_elv.matches("0.71").count(),2);
         assert!(res.rollback_dir.join("target_char/layout-local.txt").is_file());
         assert!(res.rollback_dir.join("account_sv/ElvUI.lua").is_file());
     }

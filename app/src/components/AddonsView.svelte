@@ -1,4 +1,5 @@
 <script lang="ts">
+  import {openExternalUrl} from "../lib/api";
   import type { AccountSummary, AddOnsScanResult } from "../lib/types";
   import { formatBytes } from "../lib/format";
 
@@ -32,7 +33,7 @@
     <div>
       <h1 class="text-[20px] font-semibold tracking-tight text-[#EDEFF5]">Installed AddOns</h1>
       <p class="mt-1 text-[12.5px] text-[#8E95A5]">
-        {filteredAddons.length} addon(s) detected in {account?.flavor ?? "_retail_"}\Interface\AddOns. Public addons sync via manifest; custom/local addons back up in full.
+        {filteredAddons.length} installed · File backup depends on your sync settings.
       </p>
     </div>
 
@@ -66,14 +67,14 @@
     </div>
   </div>
 
-  <div class="vault-card rounded-lg overflow-hidden">
-    <table class="w-full text-left border-collapse text-[12.5px]">
+  <div class="vault-card rounded-lg overflow-x-auto">
+    <table class="min-w-[670px] w-full text-left border-collapse text-[12.5px]">
       <thead>
         <tr class="border-b border-white/[0.06] text-[11px] uppercase tracking-wider text-[#5A6170] bg-[#13161C]">
           <th class="py-2.5 px-4 font-medium">AddOn</th>
-          <th class="py-2.5 px-3 font-medium">Sync Type</th>
+          <th class="py-2.5 px-3 font-medium">Source</th>
           <th class="py-2.5 px-3 font-medium">Version</th>
-          <th class="py-2.5 px-3 font-medium">ID</th>
+          <th class="py-2.5 px-3 font-medium">Find</th>
           <th class="py-2.5 px-3 font-medium text-right">Size</th>
           <th class="py-2.5 px-4 font-medium text-right">Settings</th>
         </tr>
@@ -88,11 +89,11 @@
             <td class="py-2.5 px-3">
               {#if addon.classification === "public"}
                 <span class="px-2 py-0.5 rounded bg-white/[0.04] border border-white/[0.06] text-[11px] text-[#8E95A5]">
-                  Manifest
+                  Public
                 </span>
               {:else}
                 <span class="px-2 py-0.5 rounded bg-[#5B8DEF]/12 border border-[#5B8DEF]/25 text-[11px] text-[#5B8DEF]">
-                  Custom Backup
+                  Local
                 </span>
               {/if}
             </td>
@@ -100,7 +101,7 @@
               {addon.version ?? "-"}
             </td>
             <td class="py-2.5 px-3 font-mono-code text-[11px] text-[#5A6170]">
-              {#if addon.curse_project_id}CF:{addon.curse_project_id}{:else if addon.wago_id}Wago:{addon.wago_id}{:else}Local{/if}
+              <button class="whitespace-nowrap text-[#80ABFF] hover:underline" onclick={()=>openExternalUrl("https://www.curseforge.com/wow/search?class=addons&search="+encodeURIComponent(addon.folder_name))}>CurseForge ↗</button>
             </td>
             <td class="py-2.5 px-3 text-right tabular-nums text-[#8E95A5]">
               {formatBytes(addon.total_bytes)}
@@ -116,7 +117,7 @@
                   }}
                   class="px-2.5 py-1 rounded bg-[#1D212B] hover:bg-[#252A36] border border-white/[0.06] text-[11px] text-[#EDEFF5]"
                 >
-                  Inspect in Tree
+                  Inspect
                 </button>
               {:else}
                 <span class="text-[11px] text-[#5A6170]">-</span>

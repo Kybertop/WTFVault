@@ -99,6 +99,7 @@ pub fn run() {
             commands::rename_account,
             commands::scan_flavor_addons,
             commands::inspect_saved_variables,
+            commands::edit_saved_setting,
             commands::clear_addon_settings_cmd,
             commands::compare_with_cloud,
             commands::get_backup_preview_cmd,

@@ -131,7 +131,7 @@ impl LuaValue {
             }
             LuaValue::String(s) => {
                 let preview = if s.len() > 80 {
-                    format!("\"{}...\"", &s[..80])
+                    format!("\"{}...\"", s.chars().take(80).collect::<String>())
                 } else {
                     format!("\"{s}\"")
                 };
@@ -521,4 +521,125 @@ ElvDB = {
         let reparsed = parse_saved_variables(&formatted).expect("reparse should succeed");
         assert_eq!(parsed, reparsed);
     }
+}
+
+// Return byte offsets so edits never re-serialize unrelated Lua values or numeric keys.
+fn edit_range(src:&str, path:&[String], root:bool, remove:bool) -> Result<(usize,usize,LuaValue)> {
+    let bad=|| VaultError::LuaParse("Unsupported or ambiguous selection. Reload the file.".into());
+    let key=path.first().ok_or_else(bad)?;
+    let mut rest=src;
+    if !root { rest=rest.strip_prefix('{').ok_or_else(bad)?; }
+    let mut position=0;
+    let mut found=None;
+    loop {
+        ws_and_comments(&mut rest).map_err(|_| bad())?;
+        if rest.is_empty() || (!root && rest.starts_with('}')) { break; }
+        let start=src.len()-rest.len();
+        let checkpoint=rest;
+        let mut positional=false;
+        let field=if !root && rest.starts_with('[') {
+            bracket_key(&mut rest).map_err(|_| bad())?
+        } else if let Ok(ident)=identifier(&mut rest) {
+            ws_and_comments(&mut rest).map_err(|_| bad())?;
+            if rest.starts_with('=') {ident.to_string()} else { positional=true; rest=checkpoint; String::new() }
+        } else { positional=true; String::new() };
+        let field=if positional {
+            if root {return Err(bad())}
+            position+=1; format!("[{position}]")
+        } else {
+            ws_and_comments(&mut rest).map_err(|_| bad())?;
+            rest=rest.strip_prefix('=').ok_or_else(bad)?;
+            field
+        };
+        ws_and_comments(&mut rest).map_err(|_| bad())?;
+        let begin=src.len()-rest.len();
+        let value=lua_value(&mut rest).map_err(|_| bad())?;
+        let end=src.len()-rest.len();
+        ws_and_comments(&mut rest).map_err(|_| bad())?;
+        if rest.starts_with([',',';']) {rest=&rest[1..];}
+        if field!=*key {continue}
+        if found.is_some() {return Err(bad())}
+        found=Some(if path.len()>1 {
+            let (a,b,v)=edit_range(&src[begin..end],&path[1..],false,remove)?;
+            (begin+a,begin+b,v)
+        } else if remove {
+            if positional || root {return Err(VaultError::LuaParse("Only named entries can be removed.".into()))}
+            (start,src.len()-rest.len(),value)
+        } else {(begin,end,value)});
+    }
+    found.ok_or_else(bad)
+}
+
+pub fn edit_setting(src:&str,path:&[String],replacement:Option<&str>)->Result<String> {
+    parse_saved_variables(src)?;
+    let (a,b,old)=edit_range(src,path,true,replacement.is_none())?;
+    let invalid=|| VaultError::LuaParse("Use a value of the original type.".into());
+    let text=match (replacement,old) {
+        (None,_)=>String::new(),
+        (Some(s),LuaValue::Bool(_)) if matches!(s,"true"|"false")=>s.into(),
+        (Some(s),LuaValue::Number(_)) if s.parse::<f64>().is_ok_and(f64::is_finite)=>s.into(),
+        (Some(s),LuaValue::String(_)) if !s.contains('\0')=>escape_lua_string(s),
+        _=>return Err(invalid()),
+    };
+    let mut out=src.to_owned();
+    out.replace_range(a..b,&text);
+    parse_saved_variables(&out)?;
+    Ok(out)
+}
+
+#[test]
+fn edits_are_surgical() {
+    let src=r#"GSEStore = { [8] = { ["Burst"] = "code", ["Keep"] = "á" }, ["008"] = true }
+MountoDB = { stats = { mounts = { [27]={distance=1093.61} } } }"#;
+    let path=|s:&str|s.split('/').map(String::from).collect::<Vec<_>>();
+    let edited=edit_setting(src,&path("GSEStore/8/Burst"),None).unwrap();
+    assert_eq!(edited,src.replace(r#"["Burst"] = "code","#,""));
+    let p=path("MountoDB/stats/mounts/27/distance");
+    assert_eq!(edit_setting(src,&p,Some("42")).unwrap(),src.replace("1093.61","42"));
+    assert!(edit_setting(src,&p,Some("true")).is_err());
+    assert!(edit_setting(src,&path("GSEStore"),None).is_err());
+    assert!(edit_setting("X={a=1,a=2}",&path("X/a"),Some("5")).is_err());
+}
+
+pub fn independent_profiles(raw:&str,sources:&[String],target:&str)->Option<String>{
+    let mut out=raw.to_string();
+    let dest=format!("WTFVault - {target}");
+    for (root,value) in parse_saved_variables(raw).ok()? {
+        let LuaValue::Table(db)=value else {continue};
+        let Some(keys)=db.get_table("profileKeys") else {continue};
+        let Some(source)=sources.iter().find_map(|s|keys.get_str(s)) else {continue};
+        let Some(profiles)=db.get_table("profiles") else {continue};
+        if profiles.get_table(source).is_none() || source==dest {continue}
+        let mut branches=vec![vec![root.clone(),"profiles".into()]];
+        if let Some(ns)=db.get_table("namespaces"){
+            for (name,item) in &ns.map {
+                if let LuaValue::Table(t)=item {
+                    if t.get_table("profiles").and_then(|p|p.get_table(source)).is_some(){
+                        branches.push(vec![root.clone(),"namespaces".into(),name.clone(),"profiles".into()]);
+                    }
+                }
+            }
+        }
+        for mut path in branches {
+            path.push(source.to_string());
+            let (a,b,_)=edit_range(raw,&path,true,false).ok()?;
+            path.pop();
+            insert_field(&mut out,&path,&dest,&raw[a..b])?;
+        }
+        insert_field(&mut out,&[root,"profileKeys".into()],target,&escape_lua_string(&dest))?;
+    }
+    parse_saved_variables(&out).ok()?;
+    (out!=raw).then_some(out)
+}
+fn insert_field(src:&mut String,path:&[String],key:&str,text:&str)->Option<()> {
+    let (a,_,LuaValue::Table(table))=edit_range(src,path,true,false).ok()? else {return None};
+    if table.map.contains_key(key) {
+        let mut field=path.to_vec();
+        field.push(key.into());
+        let (start,end,_)=edit_range(src,&field,true,false).ok()?;
+        src.replace_range(start..end,text);
+    }else{
+        src.insert_str(a+1,&format!("\n[{}] = {text},",escape_lua_string(key)));
+    }
+    Some(())
 }

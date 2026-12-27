@@ -2,7 +2,7 @@
   import type { AccountSummary, AccountSyncState, AuthStatus, CloudProviderKind, StorageQuota } from "../lib/types";
   import { formatBytes } from "../lib/format";
 
-  export type NavView = "overview" | "addons" | "tree" | "namecheck" | "rollbacks" | "settings" | "changelog";
+  export type NavView = "overview" | "mounts" | "addons" | "tree" | "namecheck" | "rollbacks" | "settings" | "changelog";
 
   let {
     accounts = [],
@@ -82,6 +82,10 @@
             <rect x="14" y="14" width="7" height="7" rx="1" />
           </svg>
           <span>Account Overview</span>
+        </button>
+        <button onclick={() => onSelectView("mounts")} class="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-md text-[13px] {activeView === 'mounts' ? 'bg-[#1D212B] text-[#EDEFF5]' : 'text-[#8E95A5] hover:bg-[#161920]'}">
+          <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 20L9 11 4 12 2 9 10 3V1l5 4c4 3 5 9 5 15Z"/><circle cx="10" cy="7" r="1"/></svg>
+          Mounts
         </button>
         <button
           onclick={() => onSelectView("addons")}
@@ -211,7 +215,7 @@
                       {acc.nickname || acc.account_id}
                     </div>
                     <div class="text-[10.5px] font-mono-code text-[#5A6170] truncate">
-                      {acc.flavor} / {acc.account_id}
+                      {acc.flavor.replaceAll("_","")} {acc.nickname ? "" : "· Unnamed"}
                     </div>
                   </div>
                   <button
