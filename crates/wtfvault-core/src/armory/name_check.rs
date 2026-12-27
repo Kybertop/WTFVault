@@ -55,6 +55,23 @@ pub(crate) fn urlencoding_segment(s: &str) -> String {
     url::form_urlencoded::byte_serialize(s.as_bytes()).collect()
 }
 
+// Raider.IO uses HTTP 400 for both invalid queries and missing characters.
+// Only the explicit missing-character response is a usable negative result.
+fn missing_profile(code: u16, json: &Value) -> bool {
+    matches!(code, 400 | 404)
+        && json["message"].as_str() == Some("Could not find requested character")
+}
+
+fn classify(armory: Option<u16>, missing: bool) -> NameAvailability {
+    match armory {
+        Some(200) => NameAvailability::Taken,
+        Some(404) if missing => NameAvailability::LikelyAvailable,
+        Some(404) => NameAvailability::NotIndexed,
+        _ if missing => NameAvailability::NotIndexed,
+        _ => NameAvailability::Error,
+    }
+}
+
 pub async fn check_single_realm(
     client: &Client,
     blizz_sem: &Semaphore,
@@ -73,150 +90,73 @@ pub async fn check_single_realm(
     let armory_url = build_armory_url(&region_l, &realm_slug, &name_lower);
     let raiderio_url = build_raiderio_url(&region_l, &realm_slug, name);
 
-    // Stage 1: Raider.IO GET (~110 ms, rich metadata if found)
-    let rio_api = format!(
-        "https://raider.io/api/v1/characters/profile?region={}&realm={}&name={}&fields=guild",
-        region_l,
-        realm_slug,
-        urlencoding_segment(name)
-    );
-    if let Ok(resp) = client
-        .get(&rio_api)
-        .timeout(Duration::from_secs(8))
-        .send()
-        .await
-    {
-        if resp.status().is_success() {
-            if let Ok(json) = resp.json::<Value>().await {
-                let class_name = json.get("class").and_then(|v| v.as_str()).map(String::from);
-                let race_name = json.get("race").and_then(|v| v.as_str()).map(String::from);
-                let guild = json
-                    .get("guild")
-                    .and_then(|g| g.get("name"))
-                    .and_then(|v| v.as_str())
-                    .map(String::from);
-                return NameCheckResult {
-                    region: region_l,
-                    realm_name: realm.name.clone(),
-                    realm_slug,
-                    name: name.to_string(),
-                    status: NameAvailability::Taken,
-                    source: "raiderio".to_string(),
-                    character_class: class_name,
-                    character_race: race_name,
-                    character_level: None,
-                    guild,
-                    armory_url,
-                    raiderio_url,
-                    latency_ms: started.elapsed().as_millis() as u64,
-                    error_message: None,
-                };
-            }
-        }
-    }
-
-    // Stage 2: Blizzard Worldsoul Armory HEAD (authoritative for all Lv 10+ characters)
-    let _permit = match blizz_sem.acquire().await {
-        Ok(p) => p,
-        Err(_) => {
-            return NameCheckResult {
-                region: region_l,
-                realm_name: realm.name.clone(),
-                realm_slug,
-                name: name.to_string(),
-                status: NameAvailability::Error,
-                source: "blizzard_armory".to_string(),
-                character_class: None,
-                character_race: None,
-                character_level: None,
-                guild: None,
-                armory_url,
-                raiderio_url,
-                latency_ms: started.elapsed().as_millis() as u64,
-                error_message: Some("Cancelled".to_string()),
-            };
-        }
-    };
-
-    let worldsoul_url = build_worldsoul_url(&region_l, &realm_slug, &name_lower);
-    let mut last_err = None;
-    for attempt in 0..2 {
-        match client
-            .head(&worldsoul_url)
-            .header(reqwest::header::USER_AGENT, CHROME_UA)
-            .timeout(Duration::from_secs(10))
-            .send()
-            .await
-        {
-            Ok(resp) => {
-                let code = resp.status().as_u16();
-                if code == 200 {
-                    return NameCheckResult {
-                        region: region_l,
-                        realm_name: realm.name.clone(),
-                        realm_slug,
-                        name: name.to_string(),
-                        status: NameAvailability::Taken,
-                        source: "blizzard_armory".to_string(),
-                        character_class: None,
-                        character_race: None,
-                        character_level: None,
-                        guild: None,
-                        armory_url,
-                        raiderio_url,
-                        latency_ms: started.elapsed().as_millis() as u64,
-                        error_message: None,
-                    };
-                } else if code == 404 {
-                    return NameCheckResult {
-                        region: region_l,
-                        realm_name: realm.name.clone(),
-                        realm_slug,
-                        name: name.to_string(),
-                        status: NameAvailability::LikelyAvailable,
-                        source: "blizzard_armory".to_string(),
-                        character_class: None,
-                        character_race: None,
-                        character_level: None,
-                        guild: None,
-                        armory_url,
-                        raiderio_url,
-                        latency_ms: started.elapsed().as_millis() as u64,
-                        error_message: None,
-                    };
-                } else if code == 429 && attempt == 0 {
-                    tokio::time::sleep(Duration::from_millis(600)).await;
-                    continue;
-                } else {
-                    last_err = Some(format!("HTTP {}", code));
-                    break;
-                }
-            }
-            Err(e) => {
-                last_err = Some(e.to_string());
-                if attempt == 0 {
-                    tokio::time::sleep(Duration::from_millis(500)).await;
-                }
-            }
-        }
-    }
-
-    NameCheckResult {
-        region: region_l,
+    let mut result = NameCheckResult {
+        region: region_l.clone(),
         realm_name: realm.name.clone(),
-        realm_slug,
+        realm_slug: realm_slug.clone(),
         name: name.to_string(),
         status: NameAvailability::Error,
-        source: "blizzard_armory".to_string(),
+        source: "raiderio".into(),
         character_class: None,
         character_race: None,
         character_level: None,
         guild: None,
         armory_url,
         raiderio_url,
-        latency_ms: started.elapsed().as_millis() as u64,
-        error_message: last_err,
+        latency_ms: 0,
+        error_message: None,
+    };
+    let mut missing = false;
+    let rio = client.get("https://raider.io/api/v1/characters/profile")
+        .query(&[("region", region_l.as_str()), ("realm", realm_slug.as_str()),
+            ("name", name), ("fields", "guild")])
+        .timeout(Duration::from_secs(8)).send().await;
+    if let Ok(resp) = rio {
+        let code = resp.status().as_u16();
+        if let Ok(json) = resp.json::<Value>().await {
+            if code == 200 && json["name"].as_str().is_some_and(|n| n.to_lowercase() == name_lower) {
+                result.status = NameAvailability::Taken;
+                result.character_class = json["class"].as_str().map(String::from);
+                result.character_race = json["race"].as_str().map(String::from);
+                result.guild = json["guild"]["name"].as_str().map(String::from);
+                result.latency_ms = started.elapsed().as_millis() as u64;
+                return result;
+            }
+            missing = missing_profile(code, &json);
+        }
     }
+
+    // Armory can still find a profile even when Raider.IO has never seen it.
+    let url = build_worldsoul_url(&region_l, &realm_slug, &name_lower);
+    let mut status = None;
+    if let Ok(_permit) = blizz_sem.acquire().await {
+        for attempt in 0..2 {
+            let response = client.head(&url)
+                .header(reqwest::header::USER_AGENT, CHROME_UA)
+                .timeout(Duration::from_secs(8)).send().await;
+            status = response.ok().and_then(|r| {
+                // A redirect to a generic landing page does not identify a character.
+                (r.url().as_str().trim_end_matches('/') == url)
+                    .then_some(r.status().as_u16())
+            });
+            if status.is_some() || missing || attempt > 0 { break; }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    }
+    result.status = classify(status, missing);
+    result.source = match result.status {
+        NameAvailability::NotIndexed if missing => "raiderio",
+        NameAvailability::LikelyAvailable => "both",
+        _ => "blizzard_armory",
+    }.into();
+    if result.status == NameAvailability::Error {
+        result.error_message = Some(match status {
+            Some(429) => "Too many requests. Retry later.",
+            _ => "Profile services unavailable. Retry later.",
+        }.into());
+    }
+    result.latency_ms = started.elapsed().as_millis() as u64;
+    result
 }
 
 /// Check character name availability across a list of realms with bounded concurrency.
@@ -231,13 +171,20 @@ where
     F: Fn(&NameCheckResult) + Send + Sync + 'static,
 {
     let validated = validate_wow_name(name)?;
+    let catalog = crate::armory::realms_data::list_realms_for_region(region);
+    let mut seen = std::collections::HashSet::new();
+    let realms: Vec<_> = realms.into_iter()
+        .filter_map(|r| catalog.iter().find(|x| x.slug == r.slug && x.region.eq_ignore_ascii_case(region)).cloned())
+        .filter(|r| seen.insert(r.slug.clone()))
+        .collect();
+    if realms.is_empty() { return Err("Select a valid Retail realm.".into()); }
     let client = Client::builder()
         .gzip(true)
         .timeout(Duration::from_secs(12))
         .build()
         .map_err(|e| format!("Failed to initialize HTTP client: {e}"))?;
 
-    let blizz_sem = Arc::new(Semaphore::new(6));
+    let blizz_sem = Arc::new(Semaphore::new(3));
     let on_result = Arc::new(on_result);
     let region_owned = region.to_ascii_lowercase();
 
@@ -253,9 +200,35 @@ where
             res
         }
     }))
-    .buffer_unordered(8)
+    .buffer_unordered(4)
     .collect()
     .await;
 
     Ok(results)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn distinguishes_invalid_realms_from_missing_profiles() {
+        let absent = serde_json::json!({"message":"Could not find requested character"});
+        assert!(missing_profile(400, &absent));
+        assert!(!missing_profile(500, &absent));
+        assert!(!missing_profile(400, &serde_json::json!({"message":"Invalid realm"})));
+        assert!(!missing_profile(400, &Value::Null));
+    }
+
+    #[test]
+    fn server_errors_never_mean_available() {
+        use NameAvailability::*;
+        for code in [None, Some(500), Some(429), Some(403), Some(503)] {
+            assert_eq!(classify(code, true), NotIndexed);
+            assert_eq!(classify(code, false), Error);
+        }
+        assert_eq!(classify(Some(200), true), Taken);
+        assert_eq!(classify(Some(404), false), NotIndexed);
+        assert_eq!(classify(Some(404), true), LikelyAvailable);
+    }
 }

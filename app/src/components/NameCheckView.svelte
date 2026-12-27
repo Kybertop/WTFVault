@@ -7,7 +7,6 @@
     isTauriRuntime,
     listWowRealms,
     openExternalUrl,
-    toRealmSlug,
   } from "../lib/api";
 
   let {
@@ -37,18 +36,18 @@
   let unlisten: UnlistenFn | null = null;
 
   let myRealms = $derived.by(() => {
+    const key = (s: string) => s.normalize("NFD").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+    const catalog = new Map<string, RealmInfo>();
+    for (const r of allRealms) {
+      catalog.set(key(r.name), r);
+      catalog.set(key(r.slug), r);
+    }
     const map = new Map<string, RealmInfo>();
     for (const acc of accounts) {
+      if (acc.flavor !== "_retail_") continue;
       for (const ch of acc.characters) {
-        const slug = toRealmSlug(ch.realm);
-        if (slug && !map.has(slug)) {
-          map.set(slug, {
-            name: ch.realm,
-            slug,
-            region,
-            popular: false,
-          });
-        }
+        const match = catalog.get(key(ch.realm));
+        if (match) map.set(match.slug, match);
       }
     }
     return [...map.values()].sort((a, b) => a.name.localeCompare(b.name));
@@ -71,8 +70,9 @@
     return selected.length > 0 ? selected : filteredAllRealms;
   });
 
+  const candidate = (r: NameCheckResult) => r.status === "likely_available" || r.status === "not_indexed";
   let availableCount = $derived(
-    results.filter((r) => r.status === "likely_available").length
+    results.filter(candidate).length
   );
   let takenCount = $derived(results.filter((r) => r.status === "taken").length);
   let errorCount = $derived(results.filter((r) => r.status === "error").length);
@@ -80,12 +80,12 @@
   let visibleResults = $derived.by(() => {
     const sorted = [...results].sort((a, b) => {
       const rank = (s: string) =>
-        s === "likely_available" ? 0 : s === "taken" ? 1 : 2;
+        s === "likely_available" ? 0 : s === "not_indexed" ? 1 : s === "taken" ? 2 : 3;
       const diff = rank(a.status) - rank(b.status);
       return diff !== 0 ? diff : a.realm_name.localeCompare(b.realm_name);
     });
     if (resultFilter === "available") {
-      return sorted.filter((r) => r.status === "likely_available");
+      return sorted.filter(candidate);
     }
     if (resultFilter === "taken") {
       return sorted.filter((r) => r.status === "taken");
@@ -95,10 +95,12 @@
 
   async function loadRealms(r: "eu" | "us") {
     try {
-      allRealms = await listWowRealms(r);
+      const realms = await listWowRealms(r);
+      if (r !== region) return;
+      allRealms = [...new Map(realms.map(x => [x.slug, x])).values()];
       customSelectedSlugs = {};
     } catch {
-      allRealms = [];
+      if (region === r) allRealms = [];
     }
   }
 
@@ -158,7 +160,7 @@
     try {
       for(const name of choices.slice(0,12)){
         const [r]=await checkCharacterNameRealms(row.region,name,[{name:row.realm_name,slug:row.realm_slug,region:row.region,popular:false}]);
-        if(r?.status==="likely_available") suggestions.push(name);
+        if(r && candidate(r)) suggestions.push(name);
         if(!r||r.status==="error") errors++;
         if(suggestions.length===5||errors>=2)break;
       }
@@ -170,6 +172,7 @@
     if (region === r || looking || checking) return;
     report=''; suggestions=[];
     region = r;
+    allRealms = [];
     results = [];
     loadRealms(r);
   }
@@ -187,6 +190,7 @@
   }
 
   async function runCheck(overrideRealms?: RealmInfo[]) {
+    if (checking || looking) return;
     const validationErr = validateName(nameInput);
     if (validationErr) {
       errorMsg = validationErr;
@@ -201,6 +205,7 @@
     checking = true;
     if (!overrideRealms) {
       results = [];
+      resultFilter = "all";
       totalTarget = list.length;
     }
     try {
@@ -211,7 +216,7 @@
           if (idx >= 0) results[idx] = r;
           else results = [...results, r];
         }
-      } else if (results.length < finalRes.length) {
+      } else {
         results = finalRes;
       }
     } catch (e) {
@@ -245,7 +250,7 @@
     <div>
       <h1 class="text-[20px] font-semibold text-[#EDEFF5] tracking-tight">Name Availability Checker</h1>
       <p class="text-[12.5px] text-[#8E95A5] mt-0.5">
-        Check whether a character name is taken or likely available across your realms, popular servers, or all official EU/US Retail realms.
+        Search public character profiles on EU and US Retail realms.
       </p>
     </div>
 
@@ -387,7 +392,7 @@
     {/if}
 
     <div class="text-[11px] text-[#5A6170]">
-      Note: Blizzard Armory only indexes characters Level 10+. Names marked "Likely Available" may still be reserved on Level 1-9 characters or long-inactive accounts in-game.
+      “Not indexed” means one directory found no profile and the other could not confirm. Only WoW confirms availability.
     </div>
   </div>
 
@@ -396,12 +401,12 @@
     <div class="vault-card rounded-xl overflow-hidden">
       <div class="px-4 py-3 bg-[#111318] border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
         <div class="flex items-center gap-3 text-[12.5px]">
-          <span class="text-[#3FB950] font-semibold tabular-nums">{availableCount} Likely Available</span>
+          <span class="text-[#3FB950] font-semibold tabular-nums">{availableCount} {availableCount === 1 ? "Candidate" : "Candidates"}</span>
           <span class="text-[#5A6170]">/</span>
           <span class="text-[#E5A03F] font-semibold tabular-nums">{takenCount} Taken</span>
           {#if errorCount > 0}
             <span class="text-[#5A6170]">/</span>
-            <span class="text-[#8E95A5] tabular-nums">{errorCount} Error</span>
+            <span class="text-[#8E95A5] tabular-nums">{errorCount} {errorCount === 1 ? "Error" : "Errors"}</span>
           {/if}
           {#if checking}
             <span class="text-[11px] text-[#5B8DEF] ml-2">
@@ -421,7 +426,7 @@
             onclick={() => (resultFilter = "available")}
             class="px-2.5 py-1 rounded {resultFilter === 'available' ? 'bg-[#1D212B] text-[#3FB950]' : 'text-[#8E95A5]'}"
           >
-            Available Only ({availableCount})
+            Candidates ({availableCount})
           </button>
           <button
             onclick={() => (resultFilter = "taken")}
@@ -439,6 +444,10 @@
               {#if row.status === "likely_available"}
                 <span class="px-2 py-0.5 rounded bg-[#3FB950]/15 border border-[#3FB950]/35 text-[11px] font-medium text-[#3FB950] w-[112px] text-center shrink-0">
                   Likely Available
+                </span>
+              {:else if row.status === "not_indexed"}
+                <span class="px-2 py-0.5 rounded bg-[#80ABFF]/10 border border-[#80ABFF]/30 text-[11px] font-medium text-[#80ABFF] w-[112px] text-center shrink-0">
+                  Not indexed
                 </span>
               {:else if row.status === "taken"}
                 <span class="px-2 py-0.5 rounded bg-[#E55353]/15 border border-[#E55353]/35 text-[11px] font-medium text-[#E55353] w-[112px] text-center shrink-0">
@@ -466,6 +475,8 @@
                     {/if}
                   {:else if row.status === "likely_available"}
                     Not found on Raider.IO or Blizzard Armory
+                  {:else if row.status === "not_indexed"}
+                    {row.source === "raiderio" ? "No Raider.IO profile · Armory unavailable" : "No Armory profile · Raider.IO unconfirmed"}
                   {:else}
                     {row.error_message ?? "Request failed"}
                   {/if}
@@ -491,10 +502,10 @@
                 >
                   Armory
                 </button>
-              {:else if row.status === "error"}
+              {:else if row.status === "error" || row.status === "not_indexed"}
                 <button
                   onclick={() => retrySingleRealm(row)}
-                  disabled={checking}
+                  disabled={checking || looking}
                   class="px-2.5 py-1 rounded-md bg-[#1D212B] hover:bg-[#252A36] border border-white/[0.08] text-[11px] text-[#EDEFF5]"
                 >
                   Retry

@@ -181,6 +181,7 @@ pub struct LocalCompanionArmoryData {
 pub enum NameAvailability {
     Taken,
     LikelyAvailable,
+    NotIndexed,
     Error,
 }
 

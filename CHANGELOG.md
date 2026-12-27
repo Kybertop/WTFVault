@@ -1,11 +1,8 @@
-## WTFVault 0.6.1 — Windows updater fix
+## WTFVault 0.6.2 — Name Check
 
-**Already stuck in a loop on an older version?** Quit all WTFVault copies from the system tray, then replace your portable EXE with this release. Keep your existing settings and backups.
+- Keep explicit Raider.IO results when Blizzard Armory returns HTTP 500. A server error alone never counts as a missing character.
+- **Not indexed** means one source found no public profile while the other was inconclusive. **Likely Available** requires both directories to report no match. Only WoW confirms name availability.
+- Show partial matches under Candidates and in generated alternatives. Retry individual realms when a service recovers.
+- My Realms matches Retail folders to the selected region's catalog, skips unknown folders and merges duplicates.
 
-- Only one instance runs at a time. Opening another copy brings the existing window forward.
-- Updates wait until WoW is closed and no backup or restore is active.
-- Require a valid release checksum. Verify the replacement file before restarting, including when the executable has spaces or parentheses in its name.
-- A locked executable leaves the current session open. A failed launch restores the previous executable. The updater keeps a local .bak copy after a successful swap.
-- A failed automatic attempt never repeats for the same version. Use Update Now for a manual retry.
-
-Download WTFVault.exe or the portable Windows x64 ZIP. SHA256SUMS.txt covers both files.
+Download WTFVault.exe or the portable Windows x64 ZIP. SHA256SUMS.txt covers both downloads.

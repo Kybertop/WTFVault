@@ -3,9 +3,15 @@
   import type { ChangelogRelease } from "../lib/types";
   import { getChangelog, openExternalUrl } from "../lib/api";
 
-  const CURRENT_VERSION = "0.6.1";
+  const CURRENT_VERSION = "0.6.2";
 
   const OFFLINE_FALLBACK: ChangelogRelease[] = [
+    {
+      tag_name: "v0.6.2", version: "0.6.2", name: "WTFVault v0.6.2",
+      published_at: "2026-12-27T00:00:00Z",
+      html_url: "https://github.com/Kybertop/WTFVault/releases/tag/v0.6.2",
+      body: "Name Check keeps partial results when Armory is unavailable and skips invalid realm folders.",
+    },
     {
       tag_name: "v0.6.1", version: "0.6.1", name: "WTFVault v0.6.1",
       published_at: "2026-12-27T00:00:00Z",

@@ -567,7 +567,7 @@ export interface RealmInfo {
   popular: boolean;
 }
 
-export type NameAvailability = "taken" | "likely_available" | "error";
+export type NameAvailability = "taken" | "likely_available" | "not_indexed" | "error";
 
 export interface NameCheckResult {
   region: string;

@@ -34,7 +34,7 @@ export function isTauriRuntime(): boolean {
 }
 
 const DEMO_BOOTSTRAP: AppBootstrapState = {
-  app_version: "0.6.1",
+  app_version: "0.6.2",
   config: {
     machine_id: "demo-pc-1",
     machine_name: "DESKTOP-MAIN",
