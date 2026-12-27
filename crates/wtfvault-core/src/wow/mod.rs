@@ -2,6 +2,7 @@ pub mod addons;
 pub mod char_clone;
 pub mod config_wtf;
 pub mod discovery;
+pub mod launcher;
 pub mod template;
 
 pub use addons::{scan_addons_dir, AddOnClassification, AddOnInfo, AddOnsScanResult};

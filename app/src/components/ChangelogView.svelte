@@ -3,9 +3,15 @@
   import type { ChangelogRelease } from "../lib/types";
   import { getChangelog, openExternalUrl } from "../lib/api";
 
-  const CURRENT_VERSION = "0.6.3";
+  const CURRENT_VERSION = "0.7.0";
 
   const OFFLINE_FALLBACK: ChangelogRelease[] = [
+    {
+      tag_name: "v0.7.0", version: "0.7.0", name: "WTFVault v0.7.0",
+      published_at: "2026-12-27T00:00:00Z",
+      html_url: "https://github.com/Kybertop/WTFVault/releases/tag/v0.7.0",
+      body: "Play WoW directly from the title bar. Pick a game version, window mode and number of clients.",
+    },
     {
       tag_name: "v0.6.3", version: "0.6.3", name: "WTFVault v0.6.3",
       published_at: "2026-12-27T00:00:00Z",

@@ -288,6 +288,32 @@ pub async fn install_companion_addon(
 }
 
 #[tauri::command]
+pub async fn launch_wow(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    flavor: String,
+    windowed: bool,
+    count: u8,
+) -> Result<(), String> {
+    let _operation = state.operation.try_lock()
+        .map_err(|_| "WTFVault is busy. Wait for the current operation to finish.")?;
+    let root = state.config.lock().await.wow_root.clone()
+        .ok_or("Choose a World of Warcraft folder in Settings.")?;
+    let result = tokio::task::spawn_blocking(move || {
+        wtfvault_core::wow::launcher::launch_windows(&root, &flavor, windowed, count, |mut cmd| {
+            let mut child = cmd.spawn()?;
+            std::thread::sleep(std::time::Duration::from_millis(900));
+            if let Some(status) = child.try_wait()? {
+                return Err(std::io::Error::other(format!("Client exited ({status}). Check Battle.net for updates.")));
+            }
+            Ok(())
+        })
+    }).await.map_err(map_err)?;
+    let _ = app.emit("wow-process-changed", SysinfoProcessChecker.running_wow_process());
+    result
+}
+
+#[tauri::command]
 pub async fn open_external_url(app: AppHandle, url: String) -> Result<(), String> {
     if !url.starts_with("https://") { return Err("Only HTTPS links are supported".into()); }
     app.opener()

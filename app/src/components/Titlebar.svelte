@@ -9,6 +9,7 @@
     syncStatusTone = "emerald",
     cloudConnected = false,
     refreshing = false,
+    onPlay,
     onRefresh,
     onOpenChangelog,
   }: {
@@ -18,6 +19,7 @@
     syncStatusTone: "emerald" | "blue" | "amber" | "crimson" | "muted";
     cloudConnected: boolean;
     refreshing?: boolean;
+    onPlay: () => void;
     onRefresh?: () => void;
     onOpenChangelog?: () => void;
   } = $props();
@@ -75,10 +77,14 @@
   </div>
 
   <div data-tauri-drag-region class="flex items-center gap-2">
+    <button onclick={onPlay} class="flex items-center gap-1.5 rounded-md bg-[#5B8DEF] px-3 py-1 text-[11px] font-semibold text-[#080f1c] transition-colors hover:bg-[#82aaff]">
+      <svg aria-hidden="true" class="size-3" viewBox="0 0 16 16" fill="currentColor"><path d="M3 2a1 1 0 0 1 1.5-.87l10 6a1 1 0 0 1 0 1.74l-10 6A1 1 0 0 1 3 14Z"/></svg>
+      Play WoW
+    </button>
     {#if runningWow}
       <div class="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#E5A93B]/10 border border-[#E5A93B]/25 text-[11px] text-[#E5A93B]">
         <span class="w-1.5 h-1.5 rounded-full bg-[#E5A93B]"></span>
-        <span>WoW Running ({runningWow}) - Restore Locked</span>
+        <span>WoW running · Restore locked</span>
       </div>
     {/if}
 

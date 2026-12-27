@@ -87,6 +87,7 @@ pub fn run() {
         .manage(app_state.clone())
         .invoke_handler(tauri::generate_handler![
             commands::get_app_state,
+            commands::launch_wow,
             commands::detect_wow_installations,
             commands::install_companion_addon,
             commands::open_external_url,

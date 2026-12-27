@@ -31,6 +31,7 @@
     installUpdateAndRelaunch,
     syncCloudSettings,
   } from "./lib/api";
+  import GameLauncher from "./components/GameLauncher.svelte";
   import Titlebar from "./components/Titlebar.svelte";
   import Sidebar, { type NavView } from "./components/Sidebar.svelte";
   import AccountOverview from "./components/AccountOverview.svelte";
@@ -66,6 +67,7 @@
   let refreshing = $state(false);
   let startupSettingsPulled = false;
   let banner = $state<{ tone: "emerald" | "crimson"; text: string } | null>(null);
+  let showLauncher = $state(false);
   let showWizard = $state(false);
   let syncProgress = $state<SyncProgress | null>(null);
   let pendingConfirmation = $state<SyncConfirmationPayload | null>(null);
@@ -458,10 +460,23 @@
       syncStatusLabel={headerStatus.label}
       syncStatusTone={headerStatus.tone}
       {refreshing}
+      onPlay={() => showLauncher = true}
       onRefresh={handleManualRefresh}
       onOpenChangelog={() => (activeView = "changelog")}
     />
 
+    {#if showLauncher}
+      <GameLauncher
+        flavors={bootstrap.flavors}
+        preferred={selectedAccount?.flavor}
+        running={Boolean(bootstrap.running_wow_process)}
+        pending={pendingConfirmation}
+        blocked={busy || !!updateProgress || (!!syncProgress && syncProgress.phase !== "done")}
+        close={() => showLauncher = false}
+        review={handleReviewConfirmation}
+        launched={(message) => banner = { tone: "emerald", text: message }}
+      />
+    {/if}
     <div class="flex-1 flex min-h-0">
       <Sidebar
         {showMounts}

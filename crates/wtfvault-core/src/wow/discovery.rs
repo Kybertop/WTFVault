@@ -18,6 +18,8 @@ pub const KNOWN_FLAVORS: &[(&str, &str)] = &[
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FlavorInfo {
+    #[serde(default)]
+    pub executable: Option<PathBuf>,
     pub id: String,
     pub display_name: String,
     pub path: PathBuf,
@@ -325,6 +327,7 @@ pub fn discover_flavors(wow_root: &Path) -> Vec<FlavorInfo> {
                 })
                 .unwrap_or(0);
             flavors.push(FlavorInfo {
+                executable: super::launcher::game_executable(wow_root, folder),
                 id: folder.to_string(),
                 display_name: label.to_string(),
                 path: p,

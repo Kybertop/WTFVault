@@ -29,12 +29,17 @@ import type {
   NameCheckResult,
 } from "./types";
 
+export async function launchWow(flavor: string, windowed: boolean, count: number): Promise<void> {
+  if (!isTauriRuntime()) throw new Error("Open the desktop app to start WoW.");
+  await invoke("launch_wow", { flavor, windowed, count });
+}
+
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
 const DEMO_BOOTSTRAP: AppBootstrapState = {
-  app_version: "0.6.3",
+  app_version: "0.7.0",
   config: {
     machine_id: "demo-pc-1",
     machine_name: "DESKTOP-MAIN",

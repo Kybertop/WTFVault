@@ -102,6 +102,7 @@ export interface AppConfig {
 }
 
 export interface FlavorInfo {
+  executable?: string | null;
   id: string;
   display_name: string;
   path: string;
