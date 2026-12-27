@@ -3,9 +3,15 @@
   import type { ChangelogRelease } from "../lib/types";
   import { getChangelog, openExternalUrl } from "../lib/api";
 
-  const CURRENT_VERSION = "0.6.2";
+  const CURRENT_VERSION = "0.6.3";
 
   const OFFLINE_FALLBACK: ChangelogRelease[] = [
+    {
+      tag_name: "v0.6.3", version: "0.6.3", name: "WTFVault v0.6.3",
+      published_at: "2026-12-27T00:00:00Z",
+      html_url: "https://github.com/Kybertop/WTFVault/releases/tag/v0.6.3",
+      body: "Companion applies supported profiles on first login and handles late-loading addons. No automatic file overwrite on exit.",
+    },
     {
       tag_name: "v0.6.2", version: "0.6.2", name: "WTFVault v0.6.2",
       published_at: "2026-12-27T00:00:00Z",

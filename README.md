@@ -23,7 +23,7 @@
 
 ## Switching PCs
 
-See the [0.6.2 guide and release notes](CHANGELOG.md). Compare before launching WoW on another PC. Wait for the upload to finish before switching computers.
+See the [0.6.3 guide and release notes](CHANGELOG.md). Compare before launching WoW on another PC. Wait for the upload to finish before switching computers.
 
 ## Features
 
@@ -33,7 +33,7 @@ See the [0.6.2 guide and release notes](CHANGELOG.md). Compare before launching 
 - **Sync safeguards** — WoW Process Lock (`Wow.exe`), Empty/Shrunk Account Guard, verified staging, and 1-click automatic **Rollbacks** before every restore or cleanup.
 - **Character Search & Ghost Cleanup** — Search hundreds of characters by name, realm, class, spec, guild, or zone, and safely remove stale/deleted character folders with automatic pre-delete rollback.
 - **Main Character Templates** — Clone per-character files, AceDB/ElvUI `profileKeys`, Edit Mode layouts, and talents to new alts.
-- **Companion WoW Addon (`v0.2.5`)** — Auto-installed and auto-updated for Retail Midnight (`## Interface: 120107`) to enrich character gold, ilvl, spec, faction, and addon metadata.
+- **Companion WoW Addon (`v0.3.0`)** — Auto-installed and auto-updated for Retail Midnight (`## Interface: 120107`) to enrich character gold, ilvl, spec, faction, and addon metadata.
 
 ---
 
@@ -42,7 +42,7 @@ See the [0.6.2 guide and release notes](CHANGELOG.md). Compare before launching 
 1. Go to [**Releases**](https://github.com/Kybertop/WTFVault/releases/latest).
 2. Download either:
    - **`WTFVault.exe`** — single standalone executable, run directly from anywhere, **or**
-   - **`WTFVault-v0.6.2-windows-x64-portable.zip`** — extract and run `WTFVault.exe`.
+   - **`WTFVault-v0.6.3-windows-x64-portable.zip`** — extract and run `WTFVault.exe`.
 3. Requires **Windows 10 / 11 (x64)** with Microsoft Edge WebView2 Runtime (pre-installed on Windows 10/11).
 
 All config, rollbacks, and sync state are stored cleanly in `%LOCALAPPDATA%\WTFVault`.
@@ -55,7 +55,9 @@ All config, rollbacks, and sync state are stored cleanly in `%LOCALAPPDATA%\WTFV
 2. **Connect Cloud** — sign in with **MEGA** (recommended), **Google Drive**, or pick a **Local Folder**.
 3. **Choose Main Account & Scope** — pick your main account and sync scope (`WTF + Hybrid AddOns`, `WTF Only`, or `Full Mirror`).
 4. **Backup / Restore** — click **Backup Now** on PC #1, then open `WTFVault.exe` on PC #2, sign into the same cloud, and open **Cloud backups** and review the latest version.
-5. *(Optional)* In WoW, run `/wv setmain` on your main character to auto-apply your profile template to new characters.
+5. Choose **Apply profiles on first login** on your main in Overview. With Companion enabled, new characters receive their own copies of supported AceDB profiles as addons load. Log in to your main once to capture its shared Edit Mode layout. Use `/wv status` to see the profile count. You can also set the main in WoW with `/wv setmain`.
+
+The desktop app no longer replaces character files after play. For addons with private per-character settings, use **Copy Settings** before first login with WoW closed. Addon-specific setup prompts may still appear. Existing characters are protected.
 
 ---
 

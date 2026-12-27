@@ -444,11 +444,12 @@
           <label class="mt-1 flex items-center gap-1.5 text-[10.5px] text-[#8E95A5] cursor-pointer">
             <input
               type="checkbox"
+              disabled={wowRunning || busy}
               checked={mainCharTemplate.auto_apply_to_new_chars}
               onchange={handleToggleAutoApply}
               class="accent-[#5B8DEF]"
             />
-            <span>Auto-apply to new chars</span>
+            <span title={wowRunning ? "Close WoW to change the template." : "Companion copies supported profiles when a new character first logs in."}>Apply profiles on first login</span>
           </label>
         {:else}
           <div class="mt-0.5 text-[10.5px] text-[#5A6170]">Pick a character below</div>

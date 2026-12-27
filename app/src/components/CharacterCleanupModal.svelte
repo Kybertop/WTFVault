@@ -514,7 +514,6 @@
           </div>
           <p class="text-[11.5px] text-[#EDEFF5]/85 leading-relaxed">
             Inactive characters may still exist. Review your selection. A local rollback is saved before deletion.
-            If you ever log into one of these characters again, <strong>Auto-apply to new chars</strong> will transfer settings from your Main Char Template automatically.
           </p>
           <div class="flex items-center justify-end gap-2 pt-1">
             <button

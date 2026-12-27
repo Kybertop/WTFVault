@@ -38,7 +38,7 @@ use wtfvault_core::{
     CloudAccountSummary, CloudDeleteResult,
 };
 
-pub const EMBEDDED_ADDON_VERSION: &str = "0.2.5";
+pub const EMBEDDED_ADDON_VERSION: &str = "0.3.0";
 
 pub const ADDON_FILES: &[(&str, &str)] = &[
     ("WTFVault.toc", include_str!("../../../addon/WTFVault/WTFVault.toc")),
@@ -372,6 +372,7 @@ pub async fn update_settings(
 pub async fn discover_all_accounts(
     state: State<'_, Arc<AppState>>,
 ) -> Result<Vec<AccountSummary>, String> {
+    let _operation = state.operation.lock().await;
     let cfg = state.config.lock().await.clone();
     let Some(wow_root) = cfg.wow_root.as_deref() else {
         return Ok(Vec::new());
@@ -380,6 +381,18 @@ pub async fn discover_all_accounts(
     for flavor in discover_flavors(wow_root) {
         let mut accs = discover_accounts(wow_root, &flavor.id, &cfg).map_err(map_err)?;
         all.append(&mut accs);
+    }
+    if wtfvault_core::wow::discovery::is_companion_addon_installed(&wow_root.join("_retail_"))
+        && SysinfoProcessChecker.running_wow_process().is_none() {
+            for acc in &all {
+                if acc.flavor != "_retail_" { continue; }
+                let key = AppConfig::account_key(&acc.flavor, &acc.account_id);
+                if let Some(main) = cfg.main_character_per_account.get(&key) {
+                    if let Err(e) = wtfvault_core::wow::template::prepare_choice(acc, main, true, &SysinfoProcessChecker) {
+                        tracing::warn!("Companion template handoff: {e}");
+                    }
+                }
+            }
     }
     Ok(all)
 }
@@ -826,45 +839,16 @@ pub async fn set_main_character_template(
     if !character_name.is_empty() && !account.characters.iter().any(|ch| ch.name == character_name && ch.realm == realm) {
         return Err("Select an existing main character.".into());
     }
-    let db = root.join(&flavor).join("WTF/Account").join(&account_id).join("SavedVariables/WTFVault.lua");
-    let existing = match std::fs::read_to_string(&db) {
-        Ok(s) => s,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(e.to_string()),
+    let template = MainCharacterRef {
+        realm: realm.clone(), character_name: character_name.clone(),
+        auto_apply_to_new_chars: auto_apply,
     };
-    let mut keys = String::new();
-    for ch in &account.characters {
-        keys.push_str(&format!("[{}] = true, ", serde_json::to_string(&format!("{} - {}", ch.name, ch.realm)).map_err(map_err)?));
-    }
-    let key = if character_name.is_empty() { String::new() } else { format!("{character_name} - {realm}") };
-    let pending = format!("\nWTFVaultPendingMain = {{ key = {}, enabled = {}, existing = {{ {} }} }}\n",
-        serde_json::to_string(&key).map_err(map_err)?, auto_apply && !key.is_empty(), keys);
-    atomic_write_bytes(&db, format!("{existing}{pending}").as_bytes()).map_err(map_err)?;
+    wtfvault_core::wow::template::prepare_choice(&account, &template, false, &SysinfoProcessChecker)
+        .map_err(map_err)?;
     if character_name.trim().is_empty() {
         cfg.main_character_per_account.remove(&acc_key);
     } else {
-        cfg.main_character_per_account.insert(
-            acc_key.clone(),
-            MainCharacterRef {
-                realm: realm.clone(),
-                character_name: character_name.clone(),
-                auto_apply_to_new_chars: auto_apply,
-            },
-        );
-        // Seed existing characters as already initialized so we only auto-apply to genuinely NEW characters
-        if let Some(wow_root) = cfg.wow_root.as_deref() {
-            if let Ok(accs) = discover_accounts(wow_root, &flavor, &cfg) {
-                if let Some(acc) = accs.into_iter().find(|a| a.account_id == account_id) {
-                    let entry = cfg.applied_template_characters.entry(acc_key).or_default();
-                    for ch in acc.characters {
-                        let ck = format!("{}::{}", ch.realm, ch.name);
-                        if !entry.contains(&ck) {
-                            entry.push(ck);
-                        }
-                    }
-                }
-            }
-        }
+        cfg.main_character_per_account.insert(acc_key, template);
     }
     cfg.settings_updated_utc = Some(chrono::Utc::now());
     state.save_config(cfg.clone()).await?;

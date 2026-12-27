@@ -2,6 +2,7 @@ pub mod addons;
 pub mod char_clone;
 pub mod config_wtf;
 pub mod discovery;
+pub mod template;
 
 pub use addons::{scan_addons_dir, AddOnClassification, AddOnInfo, AddOnsScanResult};
 pub use char_clone::{clone_profile_keys_in_lua, copy_character_settings, delete_ghost_characters, CharCloneResult, GhostCleanupResult};

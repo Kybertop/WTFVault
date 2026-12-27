@@ -664,7 +664,7 @@
             <div class="vault-card rounded-lg p-4 space-y-1.5">
               <div class="text-[13px] font-semibold text-[#EDEFF5]">4. Set a main character</div>
               <p class="text-[12px] text-[#8E95A5]">
-                Log in with the companion enabled, then exit WoW. Choose your main in Overview to copy supported profiles to new characters.
+                Choose a main in Overview. Companion copies supported profiles on first login. Log in to your main once to save its Edit Mode layout.
               </p>
             </div>
           </div>

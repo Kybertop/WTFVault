@@ -1,6 +1,6 @@
 local ADDON_NAME, ns = ...
 
-local ADDON_VERSION = "0.2.5"
+local ADDON_VERSION = "0.3.0"
 local SCHEMA_VERSION = 2
 
 local SYNC_CVARS = {
@@ -99,69 +99,106 @@ local function GetActiveEditModeLayoutName()
     return nil
 end
 
+-- A session stays eligible for load-on-demand addons, but never repeats on /reload.
+local session, hooked, applying, loggedIn
+local function canonical(key)
+    local name, realm = key:match("^(.-) %- (.+)$")
+    if not name then return key end
+    return name:lower() .. ":" .. realm:gsub("’", ""):gsub("[%s'%-]", ""):lower()
+end
+
+local function beginTemplate()
+    if session or WTFVaultCharDB.initialized then return end
+    local current = ns:GetCurrentProfileKey()
+    if not current or current:match("^Unknown %- ") or current:match(" %- Unknown$") or current == "" then return end
+    local main = WTFVaultDB.mainCharacterKey
+    if type(main) ~= "string" or main == "" or not WTFVaultDB.autoApplyMainTemplate then return end
+    local identity = canonical(current)
+    if identity == canonical(main) then return end
+    for key in pairs(WTFVaultDB.existingProfiles or {}) do
+        if type(key) == "string" and canonical(key) == identity then return end
+    end
+    for _, record in pairs(WTFVaultDB.characters) do
+        if type(record) == "table" and type(record.profileKey) == "string"
+            and canonical(record.profileKey) == identity then return end
+    end
+    session = { main = main, target = "WTFVault - " .. current, done = {}, count = 0 }
+end
+
+local function applyDatabase(db)
+    if session.done[db] or type(db) ~= "table" or type(db.sv) ~= "table" then return end
+    local sv = db.sv
+    if type(sv.profileKeys) ~= "table" or type(db.SetProfile) ~= "function"
+        or type(db.CopyProfile) ~= "function" or type(db.GetCurrentProfile) ~= "function" then return end
+    local source = sv.profileKeys[session.main]
+    if not source then
+        for key, value in pairs(sv.profileKeys) do
+            if type(key) == "string" and canonical(key) == canonical(session.main) then
+                source = value
+                break
+            end
+        end
+    end
+    if type(source) ~= "string" or source == "" or source == session.target then return end
+    local profiles = sv.profiles
+    if type(profiles) ~= "table" or type(rawget(profiles, source)) ~= "table" then return end
+    -- Never overwrite a prepared or previously customized copy.
+    if rawget(profiles, session.target) then return end
+    local previous = db:GetCurrentProfile()
+    session.done[db] = true
+    local ok = pcall(function()
+        db:SetProfile(session.target)
+        if db:GetCurrentProfile() ~= session.target then error("Profile unavailable") end
+        db:CopyProfile(source)
+    end)
+    if ok then
+        session.count = session.count + 1
+        WTFVaultCharDB.templateProfiles = session.count
+        WTFVaultCharDB.templateSource = session.main
+    else
+        pcall(db.SetProfile, db, previous)
+        if not rawget(profiles, session.target) then session.done[db] = nil end
+    end
+end
+
+local function applyLayout()
+    if not loggedIn or session.layout or not C_EditMode or not C_EditMode.GetLayouts
+        or not C_EditMode.SetActiveLayout then return end
+    local name = WTFVaultDB.mainEditModeLayoutName
+    if type(name) ~= "string" or name == "" then return end
+    local info = C_EditMode.GetLayouts()
+    if not info or not info.layouts then return end
+    for idx, layout in ipairs(info.layouts) do
+        if layout.layoutName == name then
+            if info.activeLayout ~= idx + 2 then C_EditMode.SetActiveLayout(idx + 2) end
+            session.layout = true
+            return
+        end
+    end
+end
+
+local function refreshTemplate()
+    if not session or applying or (InCombatLockdown and InCombatLockdown()) then return end
+    applying = true
+    if LibStub then
+        local ok, ace = pcall(LibStub, "AceDB-3.0", true)
+        if ok and type(ace) == "table" and type(ace.db_registry) == "table" then
+            if hooked ~= ace.New and type(ace.New) == "function" and hooksecurefunc then
+                if pcall(hooksecurefunc, ace, "New", refreshTemplate) then hooked = ace.New end
+            end
+            for db in pairs(ace.db_registry) do
+                if not session.done[db] then pcall(applyDatabase, db) end
+            end
+        end
+    end
+    pcall(applyLayout)
+    applying = false
+end
+
 function ns:ApplyMainTemplateOnFirstLogin()
     EnsureTables()
-    if WTFVaultCharDB.initialized then
-        return
-    end
-
-    local currentKey = ns.GetCurrentProfileKey and ns:GetCurrentProfileKey() or ""
-    local mainKey = WTFVaultDB.mainCharacterKey
-    if type(WTFVaultDB.existingProfiles) == "table" and WTFVaultDB.existingProfiles[currentKey] then
-        WTFVaultCharDB.initialized = true
-        return
-    end
-    if type(mainKey) == "string" and mainKey ~= "" and mainKey ~= currentKey and WTFVaultDB.autoApplyMainTemplate ~= false then
-        local appliedCount = 0
-
-        -- 1. Live in-game AceDB-3.0 profile sync
-        if LibStub then
-            local AceDB = LibStub("AceDB-3.0", true)
-            if AceDB and type(AceDB.db_registry) == "table" then
-                for db in pairs(AceDB.db_registry) do
-                    if type(db) == "table" and type(db.sv) == "table" and type(db.sv.profileKeys) == "table" then
-                        local targetProfile = db.sv.profileKeys[mainKey]
-                        local copyName = "WTFVault - " .. currentKey
-                        local profiles = db.sv.profiles
-                        if currentKey ~= "" and type(targetProfile) == "string" and targetProfile ~= copyName
-                            and type(profiles) == "table" and type(profiles[targetProfile]) == "table"
-                            and not profiles[copyName] and type(db.SetProfile) == "function"
-                            and type(db.CopyProfile) == "function" and type(db.GetCurrentProfile) == "function" then
-                            local previous = db:GetCurrentProfile()
-                            local ok = pcall(function()
-                                db:SetProfile(copyName)
-                                if db:GetCurrentProfile() ~= copyName then error("Profile unavailable") end
-                                db:CopyProfile(targetProfile)
-                            end)
-                            if ok then
-                                appliedCount = appliedCount + 1
-                            else
-                                pcall(db.SetProfile, db, previous)
-                            end
-                        end
-                    end
-                end
-            end
-        end
-
-        -- 2. Live in-game Edit Mode layout sync
-        local layoutName = WTFVaultDB.mainEditModeLayoutName
-        if type(layoutName) == "string" and layoutName ~= "" and C_EditMode and C_EditMode.GetLayouts and C_EditMode.SetActiveLayout then
-            local ok, info = pcall(C_EditMode.GetLayouts)
-            if ok and type(info) == "table" and type(info.layouts) == "table" then
-                for idx, layout in ipairs(info.layouts) do
-                    if type(layout) == "table" and layout.layoutName == layoutName then
-                        pcall(C_EditMode.SetActiveLayout, idx + 2)
-                        break
-                    end
-                end
-            end
-        end
-
-        ns:Print("Applied main character template profiles from " .. mainKey .. " (" .. tostring(appliedCount) .. " addons).")
-    end
-
-    WTFVaultCharDB.initialized = true
+    beginTemplate()
+    refreshTemplate()
 end
 
 function ns:CaptureSnapshot(reason)
@@ -181,7 +218,7 @@ function ns:CaptureSnapshot(reason)
         lastCaptureReason = reason or "manual",
     }
 
-    if ns.GetCurrentProfileKey and ns:GetCurrentProfileKey() == WTFVaultDB.mainCharacterKey then
+    if ns.GetCurrentProfileKey and WTFVaultDB.mainCharacterKey and canonical(ns:GetCurrentProfileKey()) == canonical(WTFVaultDB.mainCharacterKey) then
         WTFVaultDB.mainEditModeLayoutName = GetActiveEditModeLayoutName()
     end
     if ns.CollectCharacterMetadata then
@@ -222,6 +259,7 @@ end
 local eventFrame = CreateFrame("Frame")
 eventFrame:RegisterEvent("ADDON_LOADED")
 eventFrame:RegisterEvent("PLAYER_LOGIN")
+eventFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
 eventFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
 eventFrame:RegisterEvent("PLAYER_LOGOUT")
 eventFrame:RegisterEvent("PLAYER_MONEY")
@@ -247,19 +285,26 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1)
             WTFVaultDB.existingProfiles = choice.existing
             WTFVaultPendingMain = nil
         end
+        ns:ApplyMainTemplateOnFirstLogin()
         if ns.RegisterSettingsPanel then
             ns:RegisterSettingsPanel()
         end
+    elseif event == "ADDON_LOADED" or event == "PLAYER_REGEN_ENABLED" then
+        refreshTemplate()
     elseif event == "PLAYER_LOGIN" then
+        loggedIn = true
+        ns:ApplyMainTemplateOnFirstLogin()
+        if not session then WTFVaultCharDB.initialized = true end
+        C_Timer.After(0, refreshTemplate)
         EnsureTables()
         ApplyPendingRestoreSyncCVars()
         C_Timer.After(2, function()
-            ns:ApplyMainTemplateOnFirstLogin()
             if WTFVaultDB.settings.autoCapture then
                 ns:CaptureSnapshot("login")
             end
         end)
     elseif event == "PLAYER_ENTERING_WORLD" then
+        refreshTemplate()
         if WTFVaultDB and WTFVaultDB.settings and WTFVaultDB.settings.autoCapture then
             C_Timer.After(3, function()
                 ns:CaptureSnapshot("world")
@@ -280,6 +325,7 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1)
             end
         end
     elseif event == "EDIT_MODE_LAYOUTS_UPDATED" then
+        refreshTemplate()
         if WTFVaultDB and WTFVaultDB.settings and WTFVaultDB.settings.autoCapture then
             if ns.CollectEditModeExports then
                 ns:CollectEditModeExports(time())
@@ -289,6 +335,7 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1)
             end
         end
     elseif event == "PLAYER_LOGOUT" then
+        if session then WTFVaultCharDB.initialized = true end
         ns:CaptureSnapshot("logout")
     end
 end)
@@ -303,6 +350,8 @@ SlashCmdList["WTFVAULT"] = function(input)
     elseif cmd == "setmain" then
         EnsureTables()
         local key = ns:GetCurrentProfileKey()
+        session = nil
+        WTFVaultDB.autoApplyMainTemplate = true
         WTFVaultDB.mainCharacterKey = key
         WTFVaultDB.mainEditModeLayoutName = GetActiveEditModeLayoutName()
         WTFVaultCharDB.initialized = true
@@ -316,7 +365,7 @@ SlashCmdList["WTFVAULT"] = function(input)
         end
         local addonCount = (WTFVaultDB.addons and WTFVaultDB.addons.count) or 0
         local mainKey = WTFVaultDB.mainCharacterKey or "none"
-        ns:Print("v" .. ADDON_VERSION .. " | Characters: " .. tostring(countChars) .. " | AddOns: " .. tostring(addonCount) .. " | Main Template: " .. tostring(mainKey))
+        ns:Print("v" .. ADDON_VERSION .. " | Characters: " .. tostring(countChars) .. " | AddOns: " .. tostring(addonCount) .. " | Main Template: " .. tostring(mainKey) .. " | Profiles copied: " .. tostring(WTFVaultCharDB.templateProfiles or 0))
     else
         if ns.ToggleStatusFrame then
             ns:ToggleStatusFrame()
