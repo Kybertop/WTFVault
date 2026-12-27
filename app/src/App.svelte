@@ -419,6 +419,9 @@
     listen<string | null>("wow-process-changed", (ev) => {
       if (bootstrap) bootstrap = { ...bootstrap, running_wow_process: ev.payload };
     }).then((u) => unsubs.push(u));
+    listen<string>("wow-resize-error", ev => {
+      banner = { tone: "crimson", text: ev.payload };
+    }).then(u => unsubs.push(u));
     listen("wtf-files-changed", () => {
       refreshAll();
     }).then((u) => unsubs.push(u));

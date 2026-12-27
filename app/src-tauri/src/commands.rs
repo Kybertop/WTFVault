@@ -294,7 +294,12 @@ pub async fn launch_wow(
     flavor: String,
     windowed: bool,
     count: u8,
+    resolution: Option<[i32; 2]>,
 ) -> Result<(), String> {
+    #[cfg(windows)]
+    wtfvault_core::wow::window_size::validate(windowed, resolution)?;
+    #[cfg(windows)]
+    let notify = app.clone();
     let _operation = state.operation.try_lock()
         .map_err(|_| "WTFVault is busy. Wait for the current operation to finish.")?;
     let root = state.config.lock().await.wow_root.clone()
@@ -305,6 +310,15 @@ pub async fn launch_wow(
             std::thread::sleep(std::time::Duration::from_millis(900));
             if let Some(status) = child.try_wait()? {
                 return Err(std::io::Error::other(format!("Client exited ({status}). Check Battle.net for updates.")));
+            }
+            #[cfg(windows)]
+            if let Some(size) = resolution {
+                let handle = notify.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    if let Err(message) = wtfvault_core::wow::window_size::fit_new_client(child, size) {
+                        let _ = handle.emit("wow-resize-error", message);
+                    }
+                });
             }
             Ok(())
         })

@@ -6482,7 +6482,7 @@ dependencies = [
 
 [[package]]
 name = "wtfvault-app"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "chrono",
  "notify",
@@ -6504,7 +6504,7 @@ dependencies = [
 
 [[package]]
 name = "wtfvault-core"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "argon2",
  "async-trait",
@@ -6529,6 +6529,7 @@ dependencies = [
  "url",
  "uuid",
  "walkdir",
+ "windows-sys 0.61.2",
  "winnow 0.6.26",
  "zstd",
 ]

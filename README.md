@@ -23,7 +23,7 @@
 
 ## Switching PCs
 
-See the [0.7.0 guide and release notes](CHANGELOG.md). Compare before launching WoW on another PC. Wait for the upload to finish before switching computers.
+See the [0.7.1 guide and release notes](CHANGELOG.md). Compare before launching WoW on another PC. Wait for the upload to finish before switching computers.
 
 ## Features
 
@@ -42,7 +42,7 @@ See the [0.7.0 guide and release notes](CHANGELOG.md). Compare before launching 
 1. Go to [**Releases**](https://github.com/Kybertop/WTFVault/releases/latest).
 2. Download either:
    - **`WTFVault.exe`** — single standalone executable, run directly from anywhere, **or**
-   - **`WTFVault-v0.7.0-windows-x64-portable.zip`** — extract and run `WTFVault.exe`.
+   - **`WTFVault-v0.7.1-windows-x64-portable.zip`** — extract and run `WTFVault.exe`.
 3. Requires **Windows 10 / 11 (x64)** with Microsoft Edge WebView2 Runtime (pre-installed on Windows 10/11).
 
 All config, rollbacks, and sync state are stored cleanly in `%LOCALAPPDATA%\WTFVault`.
@@ -80,7 +80,7 @@ Output binary: `app/src-tauri/target/release/wtfvault-app.exe`
 
 ### Play WoW
 
-Choose **Play WoW** in the title bar. Pick a detected client and open 1–8 additional windows. Windowed mode passes `-windowed` to the game and is remembered locally. Turn it off to use the game's own settings. The launcher uses the game executable directly, so sign in separately and use Battle.net for patches. Review pending cloud changes before starting.
+Choose **Play WoW** in the title bar. Pick a detected client and open 1–8 additional windows. Windowed mode passes `-windowed` to the game and is remembered locally. Choose a preset or enter the width and height in pixels under **Resolution → Custom**. The requested size applies to the game area inside each new window. **Game default** leaves the size unchanged. The launcher uses the game executable directly, so sign in separately and use Battle.net for patches. Review pending cloud changes before starting.
 
 ### Mounts and instance records
 

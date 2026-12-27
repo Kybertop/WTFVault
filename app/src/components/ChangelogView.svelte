@@ -3,9 +3,15 @@
   import type { ChangelogRelease } from "../lib/types";
   import { getChangelog, openExternalUrl } from "../lib/api";
 
-  const CURRENT_VERSION = "0.7.0";
+  const CURRENT_VERSION = "0.7.1";
 
   const OFFLINE_FALLBACK: ChangelogRelease[] = [
+    {
+      tag_name: "v0.7.1", version: "0.7.1", name: "WTFVault v0.7.1",
+      published_at: "2026-12-27T00:00:00Z",
+      html_url: "https://github.com/Kybertop/WTFVault/releases/tag/v0.7.1",
+      body: "Choose a resolution or a custom window size for new WoW clients.",
+    },
     {
       tag_name: "v0.7.0", version: "0.7.0", name: "WTFVault v0.7.0",
       published_at: "2026-12-27T00:00:00Z",
