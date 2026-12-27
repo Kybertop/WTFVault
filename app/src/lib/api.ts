@@ -34,7 +34,7 @@ export function isTauriRuntime(): boolean {
 }
 
 const DEMO_BOOTSTRAP: AppBootstrapState = {
-  app_version: "0.5.0",
+  app_version: "0.5.1",
   config: {
     machine_id: "demo-pc-1",
     machine_name: "DESKTOP-MAIN",
@@ -217,6 +217,7 @@ export async function inspectSavedVariables(
   accountId: string,
   relPath: string
 ): Promise<LuaInspectionResult> {
+  if (!isTauriRuntime()) throw new Error("Open the desktop app to inspect local files.");
   return invoke("inspect_saved_variables", { flavor, accountId, relPath });
 }
 

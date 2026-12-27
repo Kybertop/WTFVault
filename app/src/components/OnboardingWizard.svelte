@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import type { AccountSummary, AppBootstrapState, DetectedWowInstallation } from "../lib/types";
   import {
     detectWowInstallations,
@@ -50,28 +51,27 @@
   let statusMsg = $state<string | null>(null);
   let errorMsg = $state<string | null>(null);
 
+  // Initialize editable fields once. A rescan or a nickname change must not reset them.
+  let initialized = false;
   $effect(() => {
+    if (initialized) return;
+    initialized = true;
     installations = bootstrap.detected_installations ?? [];
-    if (!selectedRoot) {
-      selectedRoot = bootstrap.config.wow_root ?? installations[0]?.path ?? "";
-    }
-    if (!clientId && bootstrap.config.google_drive.client_id) {
-      clientId = bootstrap.config.google_drive.client_id;
-    }
-    if (localVaultDir === null && bootstrap.config.local_vault_dir) {
-      localVaultDir = bootstrap.config.local_vault_dir;
-    }
+    selectedRoot = bootstrap.config.wow_root ?? installations[0]?.path ?? "";
+    clientId = bootstrap.config.google_drive.client_id ?? "";
+    localVaultDir = bootstrap.config.local_vault_dir ?? null;
     addonsMode = bootstrap.config.addons_sync_mode;
     autoStart = bootstrap.config.auto_start_enabled;
+  });
 
-    const nextMap: Record<string, string> = { ...nicknames };
+  $effect(() => {
     for (const acc of accounts) {
-      const k = acc.flavor + "::" + acc.account_id;
-      if (!(k in nextMap)) {
-        nextMap[k] = acc.nickname ?? "";
-      }
+      const key = acc.flavor + "::" + acc.account_id;
+      const label = acc.nickname ?? "";
+      untrack(() => {
+        if (!(key in nicknames)) nicknames[key] = label;
+      });
     }
-    nicknames = nextMap;
   });
 
   let activeInstall = $derived(

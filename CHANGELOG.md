@@ -1,4 +1,8 @@
-## WTFVault 0.5.0
+## WTFVault 0.5.1
+
+Fixes a first-run update loop in 0.5.0. Use this build for new installations.
+
+### Changes since 0.4.0
 
 - Back up selected accounts or all accounts. Compare local and remote times, review conflicts and carry account labels to another PC.
 - Pin favorites and find your main first. See Mounto distances, summons and time, plus active Super Instance Tracker lockouts. Character values reflect saved snapshots.

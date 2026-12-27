@@ -3,14 +3,14 @@
   import type { ChangelogRelease } from "../lib/types";
   import { getChangelog, openExternalUrl } from "../lib/api";
 
-  const CURRENT_VERSION = "0.5.0";
+  const CURRENT_VERSION = "0.5.1";
 
   const OFFLINE_FALLBACK: ChangelogRelease[] = [
     {
-      tag_name: "v0.5.0", version: "0.5.0", name: "WTFVault v0.5.0",
+      tag_name: "v0.5.1", version: "0.5.1", name: "WTFVault v0.5.1",
       published_at: "2026-12-26T00:00:00Z",
-      html_url: "https://github.com/Kybertop/WTFVault/releases/tag/v0.5.0",
-      body: "Mounto statistics, instance resets, character favorites, multi-account backups, profile copies, guarded settings edits and Armory improvements.",
+      html_url: "https://github.com/Kybertop/WTFVault/releases/tag/v0.5.1",
+      body: "First-run wizard fix, Mounto statistics, instance resets, character favorites, multi-account backups, profile copies, guarded settings edits and Armory improvements.",
     },
     {
       tag_name: "v0.4.0", version: "0.4.0", name: "WTFVault v0.4.0",
