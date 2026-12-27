@@ -167,8 +167,8 @@
         .then((info) => {
           if (info.update_available) {
             updateAvailable = info;
-            if (bs.config.auto_update_enabled) {
-              installUpdateAndRelaunch(info).catch((err) => {
+            if (bs.config.auto_update_enabled && !bs.running_wow_process && !busy && !showWizard) {
+              installUpdateAndRelaunch(info, true).catch((err) => {
                 banner = { tone: "crimson", text: "Auto-update failed: " + String(err) };
               });
             }
@@ -435,7 +435,7 @@
       pendingConfirmation = ev.payload;
     }).then((u) => unsubs.push(u));
     listen<UpdateProgress>("update-progress", (ev) => {
-      updateProgress = ev.payload;
+      updateProgress = ev.payload.phase === "error" ? null : ev.payload;
     }).then((u) => unsubs.push(u));
     return () => {
       for (const u of unsubs) u();
@@ -494,10 +494,13 @@
             <span>WTFVault v{updateAvailable.latest_version} is available (current v{updateAvailable.current_version}).</span>
             <div class="flex items-center gap-2 shrink-0">
               <button
-                onclick={() => updateAvailable && installUpdateAndRelaunch(updateAvailable)}
+                disabled={busy || Boolean(bootstrap.running_wow_process)}
+                onclick={() => updateAvailable && installUpdateAndRelaunch(updateAvailable).catch(err => {
+                  banner = { tone: "crimson", text: String(err) };
+                })}
                 class="px-2.5 py-1 rounded bg-[#5B8DEF] hover:bg-[#4C7FE2] text-[#0B0C0F] font-medium text-[11.5px]"
               >
-                Update Now
+                {bootstrap.running_wow_process ? "Close WoW to update" : "Update Now"}
               </button>
               <button onclick={() => (updateAvailable = null)} class="font-mono-code text-[11px] text-[#8E95A5] hover:text-[#EDEFF5]">
                 x

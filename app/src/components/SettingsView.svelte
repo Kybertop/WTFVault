@@ -274,6 +274,7 @@
       await installUpdateAndRelaunch(updateInfo);
     } catch (e) {
       errorMsg = String(e);
+    } finally {
       busy = false;
     }
   }

@@ -1,8 +1,8 @@
 use crate::error::{Result, VaultError};
-use crate::storage::atomic::atomic_write_bytes;
+use std::fs;
 use crate::storage::crypto::sha256_hex;
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 pub const GITHUB_LATEST_RELEASE_URL: &str =
@@ -121,7 +121,7 @@ pub fn parse_sha256_for_asset(sums_txt: &str, asset_name: &str) -> Option<String
         let mut parts = trimmed.split_whitespace();
         let hash = parts.next()?;
         let name = parts.next()?.trim_start_matches('*');
-        if name.eq_ignore_ascii_case(asset_name) && hash.len() == 64 {
+        if name.eq_ignore_ascii_case(asset_name) && hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Some(hash.to_ascii_lowercase());
         }
     }
@@ -168,14 +168,13 @@ pub async fn check_latest_release(current_version: &str) -> Result<UpdateInfo> {
 
 pub async fn download_and_verify_update(
     info: &UpdateInfo,
-    updates_dir: &Path,
     progress: Option<UpdateProgressCallback>,
-) -> Result<PathBuf> {
+) -> Result<Vec<u8>> {
     let exe_url = info.exe_download_url.as_deref().ok_or_else(|| {
         VaultError::Cloud("Release does not contain a WTFVault.exe asset".into())
     })?;
 
-    std::fs::create_dir_all(updates_dir)?;
+
     let client = reqwest::Client::builder()
         .user_agent(format!("WTFVault/{}", info.current_version))
         .timeout(std::time::Duration::from_secs(180))
@@ -251,37 +250,71 @@ pub async fn download_and_verify_update(
         },
     );
 
-    if let Some(sums_url) = info.checksums_url.as_deref() {
-        let sums_resp = client
-            .get(sums_url)
-            .send()
-            .await
-            .map_err(|e| VaultError::Cloud(format!("Failed to download SHA256SUMS.txt: {e}")))?;
-        if sums_resp.status().is_success() {
-            let sums_txt = sums_resp.text().await.map_err(|e| {
-                VaultError::Cloud(format!("Failed to read SHA256SUMS.txt: {e}"))
-            })?;
-            if let Some(expected) = parse_sha256_for_asset(&sums_txt, "WTFVault.exe") {
-                let actual = sha256_hex(&buf);
-                if !actual.eq_ignore_ascii_case(&expected) {
-                    return Err(VaultError::IntegrityMismatch {
-                        path: "WTFVault.exe".into(),
-                        expected,
-                        actual,
-                    });
-                }
-            }
-        }
+    let url = info.checksums_url.as_ref()
+        .ok_or_else(|| VaultError::Cloud("Missing SHA256SUMS.txt. Update cancelled.".into()))?;
+    let sums = client.get(url).send().await
+        .and_then(|r| r.error_for_status())
+        .map_err(|e| VaultError::Cloud(format!("Cannot fetch checksums: {e}")))?
+        .text().await.map_err(|e| VaultError::Cloud(format!("Cannot read checksums: {e}")))?;
+    let expected = parse_sha256_for_asset(&sums, "WTFVault.exe")
+        .ok_or_else(|| VaultError::Cloud("No valid checksum for WTFVault.exe".into()))?;
+    if !verify_downloaded_sha256(&buf, &expected) {
+        return Err(VaultError::IntegrityMismatch {
+            path: "WTFVault.exe".into(), expected, actual: sha256_hex(&buf),
+        });
     }
+    Ok(buf)
+}
 
-    let safe_ver: String = info
-        .latest_version
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '.' { c } else { '_' })
-        .collect();
-    let target_path = updates_dir.join(format!("WTFVault-{safe_ver}.exe"));
-    atomic_write_bytes(&target_path, &buf)?;
-    Ok(target_path)
+/// A failed automatic attempt can only be retried by the user or a newer release.
+pub fn claim_auto_update(dir: &Path, version: &str) -> std::io::Result<bool> {
+    let (a,b,c) = parse_semver(version).ok_or(std::io::ErrorKind::InvalidInput)?;
+    fs::create_dir_all(dir)?;
+    match fs::File::create_new(dir.join(format!("attempt-{a}.{b}.{c}"))) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// Stage beside the running EXE so all renames stay on the same volume.
+/// A locked file must leave the current process alive, never relaunch the old copy.
+pub fn replace_and_start(
+    current: &Path, bytes: &[u8], launch: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    use std::io::{Error, Write};
+    if bytes.is_empty() || fs::read(current)? == bytes {
+        return Err(Error::other("Update is empty or identical to this version."));
+    }
+    let id = uuid::Uuid::new_v4();
+    let staged = current.with_extension(format!("{id}.tmp"));
+    let backup = current.with_extension(format!("{id}.bak"));
+    let mut file = fs::File::create_new(&staged)?;
+    let result = (|| {
+        let written = file.write_all(bytes).and_then(|_| file.sync_all());
+        drop(file);
+        written?;
+        if fs::read(&staged)? != bytes {
+            return Err(Error::other("Staged update failed verification."));
+        }
+        fs::rename(current, &backup)?;
+        let install = (|| {
+            fs::rename(&staged, current)?;
+            if fs::read(current)? != bytes {
+                return Err(Error::other("Installed update failed verification."));
+            }
+            launch(current)
+        })();
+        if let Err(e) = install {
+            fs::rename(&backup, current).map_err(|err| Error::other(
+                format!("{e}. Restore failed ({err}). Original saved at {}", backup.display())
+            ))?;
+            return Err(e);
+        }
+        Ok(())
+    })();
+    if result.is_err() { let _ = fs::remove_file(&staged); }
+    result
 }
 
 
@@ -406,5 +439,73 @@ mod tests {
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].version, "0.3.2");
         assert_eq!(list[0].name, "WTFVault v0.3.2");
+    }
+}
+
+#[cfg(test)]
+mod restart_tests {
+    use super::*;
+
+    #[test]
+    fn one_automatic_attempt_per_release() {
+        let d = tempfile::tempdir().unwrap();
+        assert!(claim_auto_update(d.path(), "v0.6.1").unwrap());
+        assert!(!claim_auto_update(d.path(), "0.6.1").unwrap());
+        assert!(claim_auto_update(d.path(), "0.6.2").unwrap());
+    }
+
+    #[test]
+    fn restart_only_after_replacement_and_restore_on_launch_failure() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("WTFVault (1) & 100%.exe");
+        fs::write(&p, b"old").unwrap();
+        assert!(replace_and_start(&p, b"old", |_| panic!("old app restarted")).is_err());
+        assert!(replace_and_start(&p, b"new", |path| {
+            assert_eq!(fs::read(path)?, b"new");
+            Err(std::io::ErrorKind::PermissionDenied.into())
+        }).is_err());
+        assert_eq!(fs::read(&p).unwrap(), b"old");
+        replace_and_start(&p, b"new", |path| {
+            assert_eq!(fs::read(path)?, b"new");
+            Ok(())
+        }).unwrap();
+        assert_eq!(fs::read(&p).unwrap(), b"new");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn running_portable_copy_can_replace_itself() {
+        const CHILD: &str = "WTFVAULT_TEST_PORTABLE_PATH";
+        let current = std::env::current_exe().unwrap();
+        if let Some(expected) = std::env::var_os(CHILD) {
+            assert_eq!(current.canonicalize().unwrap(), Path::new(&expected).canonicalize().unwrap());
+            assert_eq!(current.file_name().unwrap(), "Test Vault (1).exe");
+            replace_and_start(&current, b"simulated release", |exe| {
+                assert_eq!(fs::read(exe)?, b"simulated release");
+                Ok(())
+            }).unwrap();
+            return;
+        }
+        let d = tempfile::tempdir().unwrap();
+        let target = d.path().join("Test Vault (1).exe");
+        fs::copy(current, &target).unwrap();
+        let status = std::process::Command::new(&target)
+            .env(CHILD, &target)
+            .arg("restart_tests::running_portable_copy_can_replace_itself")
+            .status().unwrap();
+        assert!(status.success());
+        assert_eq!(fs::read(target).unwrap(), b"simulated release");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn locked_executable_does_not_restart() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("WTFVault (1).exe");
+        fs::write(&p, b"old").unwrap();
+        let _lock = fs::OpenOptions::new().read(true).share_mode(1).open(&p).unwrap();
+        assert!(replace_and_start(&p, b"new", |_| panic!("locked app restarted")).is_err());
+        assert_eq!(fs::read(&p).unwrap(), b"old");
     }
 }

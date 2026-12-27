@@ -1,11 +1,11 @@
-## WTFVault 0.6.0
+## WTFVault 0.6.1 — Windows updater fix
 
-- Mounts appears only when the selected game installation has Mounto. A saved settings file or an old backup directory no longer enables it. New installations and removals are detected while the app runs.
-- Mounts now has icons with an offline fallback.
-- Choose **Instances** on a character card with Super Instance Tracker data. Expand an active lockout to see the reset, difficulty and each recorded boss. Visits and Boss history show lifetime totals separately.
-- Known mount sources show collection status from the last available Companion snapshot. No snapshot means unknown. This does not confirm loot from a specific run. Boss and zone matching uses English names and does not check difficulty eligibility.
-- WoW Forever accounts and character folders under `_forever_` are detected separately. The desktop app monitors their WTF files without installing the Retail Companion.
+**Already stuck in a loop on an older version?** Quit all WTFVault copies from the system tray, then replace your portable EXE with this release. Keep your existing settings and backups.
 
-### Windows x64
+- Only one instance runs at a time. Opening another copy brings the existing window forward.
+- Updates wait until WoW is closed and no backup or restore is active.
+- Require a valid release checksum. Verify the replacement file before restarting, including when the executable has spaces or parentheses in its name.
+- A locked executable leaves the current session open. A failed launch restores the previous executable. The updater keeps a local .bak copy after a successful swap.
+- A failed automatic attempt never repeats for the same version. Use Update Now for a manual retry.
 
-Download WTFVault.exe or extract the portable ZIP. SHA256SUMS.txt covers both downloads.
+Download WTFVault.exe or the portable Windows x64 ZIP. SHA256SUMS.txt covers both files.

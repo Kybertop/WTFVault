@@ -973,77 +973,58 @@ pub async fn check_for_update() -> Result<UpdateInfo, String> {
 pub async fn install_update_and_relaunch(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
-    info: Option<UpdateInfo>,
+    expected_version: Option<String>,
+    automatic: bool,
 ) -> Result<String, String> {
-    let target_info = match info {
-        Some(i) => i,
-        None => check_latest_release(env!("CARGO_PKG_VERSION"))
-            .await
-            .map_err(map_err)?,
-    };
+    use wtfvault_core::updater::{claim_auto_update, replace_and_start};
+    let _operation = state.operation.try_lock()
+        .map_err(|_| "Another operation is in progress. Try again when it finishes.")?;
+    if SysinfoProcessChecker.running_wow_process().is_some() {
+        return Err("Close WoW before updating WTFVault.".into());
+    }
+    // Never use download URLs supplied by a webview.
+    let target_info = check_latest_release(env!("CARGO_PKG_VERSION")).await.map_err(map_err)?;
     if !target_info.update_available {
         return Ok("Already up to date.".into());
     }
-
-    let updates_dir = state.data_dir.join("updates");
+    if expected_version.as_ref().is_some_and(|v| v != &target_info.latest_version) {
+        return Err("Release changed. Check for updates again.".into());
+    }
+    if automatic {
+        if !state.config.lock().await.auto_update_enabled {
+            return Ok("Automatic updates disabled.".into());
+        }
+        let first = claim_auto_update(&state.data_dir.join("updates"), &target_info.latest_version)
+            .map_err(map_err)?;
+        if !first {
+            return Err("Automatic retry paused. Choose Update Now to try again.".into());
+        }
+    }
     let app_emit = app.clone();
     let cb = Arc::new(move |p: UpdateProgress| {
         let _ = app_emit.emit("update-progress", &p);
     });
 
-    let downloaded_exe = match download_and_verify_update(&target_info, &updates_dir, Some(cb)).await {
-        Ok(p) => p,
-        Err(e) => {
-            let msg = e.to_string();
-            let _ = app.emit(
-                "update-progress",
-                &UpdateProgress {
-                    phase: "error".into(),
-                    percent: 0.0,
-                    downloaded_bytes: 0,
-                    total_bytes: 0,
-                    message: msg.clone(),
-                },
-            );
-            return Err(msg);
+    let install = async {
+        let bytes = download_and_verify_update(&target_info, Some(cb)).await.map_err(map_err)?;
+        if SysinfoProcessChecker.running_wow_process().is_some() {
+            return Err("WoW started. Update postponed.".to_string());
         }
-    };
-
-    let current_exe = std::env::current_exe().map_err(|e| format!("Failed to locate current exe: {e}"))?;
-    let pid = std::process::id();
-    let script_path = updates_dir.join("apply_update.cmd");
-
-    let script = format!(
-        "@echo off\r\nsetlocal\r\nset \"PID={pid}\"\r\nset \"SRC={}\"\r\nset \"DST={}\"\r\nfor /L %%i in (1,1,30) do (\r\n  tasklist /FI \"PID eq %PID%\" 2>NUL | find /I \"%PID%\" >NUL\r\n  if errorlevel 1 goto replace\r\n  timeout /t 1 /nobreak >NUL\r\n)\r\n:replace\r\nmove /Y \"%SRC%\" \"%DST%\" >NUL\r\nif errorlevel 1 (\r\n  timeout /t 1 /nobreak >NUL\r\n  move /Y \"%SRC%\" \"%DST%\" >NUL\r\n)\r\nstart \"\" \"%DST%\"\r\n(goto) 2>nul & del \"%~f0\"\r\n",
-        downloaded_exe.display(),
-        current_exe.display()
-    );
-    std::fs::write(&script_path, script.as_bytes())
-        .map_err(|e| format!("Failed to write update helper script: {e}"))?;
-
-    let _ = app.emit(
-        "update-progress",
-        &UpdateProgress {
-            phase: "restarting".into(),
-            percent: 100.0,
-            downloaded_bytes: target_info.exe_size_bytes.unwrap_or(0),
-            total_bytes: target_info.exe_size_bytes.unwrap_or(0),
-            message: format!("Installing v{} and restarting WTFVault...", target_info.latest_version),
-        },
-    );
-
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        std::process::Command::new("cmd")
-            .args(["/C", &script_path.to_string_lossy()])
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
-            .map_err(|e| format!("Failed to spawn updater script: {e}"))?;
+        let current = std::env::current_exe().map_err(map_err)?;
+        replace_and_start(&current, &bytes, |path| {
+            std::process::Command::new(path)
+                .arg("--after-update")
+                .arg(std::process::id().to_string())
+                .spawn().map(|_| ())
+        }).map_err(|e| format!("Could not install update: {e}. Close other copies and retry."))
+    }.await;
+    if let Err(message) = install {
+        let _ = app.emit("update-progress", &UpdateProgress {
+            phase: "error".into(), percent: 0.0, downloaded_bytes: 0, total_bytes: 0,
+            message: message.clone(),
+        });
+        return Err(message);
     }
-
-    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     app.exit(0);
     Ok(format!("Updating to v{}", target_info.latest_version))
 }

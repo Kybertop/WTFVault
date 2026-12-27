@@ -72,6 +72,9 @@ pub fn run() {
 
     let zam_cache_dir = app_state.data_dir.join("cache");
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            tray::show_or_recreate_main_window(app);
+        }))
         .register_asynchronous_uri_scheme_protocol("zam", move |_ctx, request, responder| {
             model_proxy::handle_zam_request(zam_cache_dir.clone(), request, responder);
         })

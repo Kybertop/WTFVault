@@ -1,0 +1,55 @@
+name: Release WTFVault 0.6.1
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release-0.6.1.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: cargo test --locked
+      - run: npm ci
+        working-directory: app
+      - run: npm run check
+        working-directory: app
+      - run: npm run build
+        working-directory: app
+      - run: cargo build --locked --release --features custom-protocol
+        working-directory: app/src-tauri
+      - shell: pwsh
+        run: |
+          Copy-Item app/src-tauri/target/release/wtfvault-app.exe WTFVault.exe
+          Compress-Archive WTFVault.exe WTFVault-v0.6.1-windows-x64-portable.zip
+          Get-FileHash WTFVault.exe, WTFVault-v0.6.1-windows-x64-portable.zip | ForEach-Object {
+            "$($_.Hash.ToLowerInvariant())  $(Split-Path $_.Path -Leaf)"
+          } | Set-Content SHA256SUMS.txt -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            WTFVault.exe
+            WTFVault-v0.6.1-windows-x64-portable.zip
+            SHA256SUMS.txt
+            CHANGELOG.md
+  publish:
+    needs: verify
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows
+      - run: gh release create v0.6.1 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "WTFVault v0.6.1" --notes-file CHANGELOG.md WTFVault.exe WTFVault-v0.6.1-windows-x64-portable.zip SHA256SUMS.txt
+        env:
+          GH_TOKEN: ${{ github.token }}

@@ -34,7 +34,7 @@ export function isTauriRuntime(): boolean {
 }
 
 const DEMO_BOOTSTRAP: AppBootstrapState = {
-  app_version: "0.6.0",
+  app_version: "0.6.1",
   config: {
     machine_id: "demo-pc-1",
     machine_name: "DESKTOP-MAIN",
@@ -383,9 +383,9 @@ export async function checkForUpdate(): Promise<UpdateInfo> {
   return invoke<UpdateInfo>("check_for_update");
 }
 
-export async function installUpdateAndRelaunch(info?: UpdateInfo): Promise<string> {
+export async function installUpdateAndRelaunch(info?: UpdateInfo, automatic = false): Promise<string> {
   if (!isTauriRuntime()) return "Demo mode";
-  return invoke<string>("install_update_and_relaunch", { info: info ?? null });
+  return invoke<string>("install_update_and_relaunch", { expectedVersion: info?.latest_version ?? null, automatic });
 }
 
 export async function getChangelog(): Promise<ChangelogRelease[]> {
