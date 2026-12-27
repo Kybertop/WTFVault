@@ -1,4 +1,5 @@
 <script lang="ts">
+  import TrackerDetail from "./TrackerDetail.svelte";
   import type {
     AccountSummary,
     AccountSyncState,
@@ -61,10 +62,7 @@
     stars[key]=!stars[key];
     localStorage.setItem("favoriteCharacters",JSON.stringify(stars));
   }
-  let instanceFilter=$state("active");
-  let instanceRows=$derived((account?.instances??[]).filter(i=>i.reset*1000>Date.now() && (
-    instanceFilter==="active" || (instanceFilter==="today" ? i.last_visit && new Date(i.last_visit*1000).toDateString()===new Date().toDateString()
-    : i.reset*1000 < Date.now()+86400000))).sort((a,b)=>a.reset-b.reset));
+  let tracker = $state<CharacterSummary | null>(null);
   let groupByRealm = $state(true);
   let realmFilter = $state<string>("all");
   let ghostMode = $state<GhostMode>("active");
@@ -104,7 +102,7 @@
   }
 
   function isInactiveOverYear(c: CharacterSummary): boolean {
-    if (rank(c)<2) return false;
+    if (rank(c)<2 || (account?.flavor === "_forever_" && c.days_inactive == null)) return false;
     if (c.days_inactive !== null) return c.days_inactive > 365;
     return !c.seen_by_addon;
   }
@@ -458,24 +456,8 @@
       </div>
     </div>
 
-    {#if account.account_saved_vars.some(f=>f.name==="Super Instance Tracker.lua")}
-      <details class="vault-card rounded-lg p-4 text-xs">
-        <summary class="cursor-pointer font-semibold">Instance lockouts · {account.instances?.length??0} active</summary>
-        <div class="flex flex-wrap gap-2 my-3">
-          {#each [["active","Active"],["today","Visited today"],["reset","Reset within 24h"]] as choice}
-            <button class="px-3 py-1.5 rounded {instanceFilter===choice[0]?'bg-[#26426a]':'bg-white/5'}" onclick={()=>instanceFilter=choice[0]}>{choice[1]}</button>
-          {/each}
-        </div>
-        <div class="max-h-60 overflow-auto">
-          {#each instanceRows as inst}
-            <div class="grid grid-cols-4 items-center gap-2 border-t border-white/5 py-2">
-              <span>{inst.character} · {inst.realm}</span><span>{inst.name}</span>
-              <span class="text-[#80ABFF]">{inst.difficulty||inst.kind} {inst.total ? inst.progress+"/"+inst.total : ""}</span>
-              <span class="text-right text-[#A7AEBC]">Resets {new Date(inst.reset*1000).toLocaleString()}</span>
-            </div>
-          {:else}<p class="text-[#8E95A5]">No matching saved lockouts.</p>{/each}
-        </div>
-      </details>
+    {#if tracker && account.characters.some(c => c.realm === tracker?.realm && c.name === tracker?.name)}
+      <TrackerDetail {account} character={tracker} close={() => tracker = null} />
     {/if}
     <!-- Characters Toolbar: Search + Ghost Cleanup + Sort + Group -->
     <section class="space-y-3">
@@ -557,7 +539,7 @@
             <span>Group by Realm</span>
           </label>
 
-          {#if onOpenArmory}
+          {#if account.flavor !== "_forever_" && onOpenArmory}
             <button
               onclick={() => onOpenArmory("eu", account.characters[0]?.realm ?? "", account.characters[0]?.name ?? "")}
               class="px-3 py-1 rounded-md bg-[#5B8DEF]/15 hover:bg-[#5B8DEF]/25 border border-[#5B8DEF]/35 text-[#5B8DEF] font-medium"
@@ -709,13 +691,18 @@
                     {#if hasNoCharacterInfo(ch)}
                       <div
                         class="text-[10.5px] text-[#E5A93B]/85 leading-snug"
-                        title="Log in on this character with the WTFVault companion addon enabled to capture gold, level, ilvl, and last-played date."
+                        title={account.flavor === "_forever_" ? "WoW Forever · Local files" : "Log in with Companion enabled to record character details."}
                       >
-                        No data yet - log in to populate
+                        {account.flavor === "_forever_" ? "Local character folder" : "No data yet - log in to populate"}
                       </div>
                     {/if}
 
-                    <div class="pt-2 border-t border-white/[0.05] flex items-center justify-between gap-1.5 text-[11px]">
+                    <div class="pt-2 border-t border-white/[0.05] flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
+                      {#if account.account_saved_vars.some(f => f.name === "Super Instance Tracker.lua")}
+                        <button class="px-2 py-1 rounded bg-teal-400/10 text-teal-300 hover:bg-teal-400/20"
+                          onclick={() => tracker = ch}>Instances</button>
+                      {/if}
+                      {#if account.flavor !== "_forever_"}
                       {#if onOpenArmory}
                         <button
                           onclick={() => onOpenArmory("eu", ch.realm, ch.name)}
@@ -741,6 +728,7 @@
                           RIO
                         </button>
                       </div>
+                {/if}
                     </div>
 
                     <div class="pt-1.5 border-t border-white/[0.04] flex items-center justify-between gap-2 text-[11px]">
@@ -819,13 +807,18 @@
                     {#if hasNoCharacterInfo(ch)}
                 <div
                   class="text-[10.5px] text-[#E5A93B]/85 leading-snug"
-                  title="Log in on this character with the WTFVault companion addon enabled to capture gold, level, ilvl, and last-played date."
+                  title={account.flavor === "_forever_" ? "WoW Forever · Local files" : "Log in with Companion enabled to record character details."}
                 >
-                  No data yet - log in to populate
+                  {account.flavor === "_forever_" ? "Local character folder" : "No data yet - log in to populate"}
                 </div>
               {/if}
 
-              <div class="pt-2 border-t border-white/[0.05] flex items-center justify-between gap-1.5 text-[11px]">
+              <div class="pt-2 border-t border-white/[0.05] flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
+                {#if account.account_saved_vars.some(f => f.name === "Super Instance Tracker.lua")}
+                  <button class="px-2 py-1 rounded bg-teal-400/10 text-teal-300 hover:bg-teal-400/20"
+                    onclick={() => tracker = ch}>Instances</button>
+                {/if}
+                {#if account.flavor !== "_forever_"}
                 {#if onOpenArmory}
                   <button
                     onclick={() => onOpenArmory("eu", ch.realm, ch.name)}
@@ -851,6 +844,7 @@
                     RIO
                   </button>
                 </div>
+                {/if}
               </div>
 
               <div class="pt-1.5 border-t border-white/[0.04] flex items-center justify-between gap-2 text-[11px]">

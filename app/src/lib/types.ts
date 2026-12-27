@@ -179,11 +179,19 @@ export interface CharacterSummary {
 }
 
 export interface MountStat { id:number; km:number; seconds:number; summons:number }
+export interface TrackerRecord {
+  character: string; realm: string; name: string; kind: "instances" | "encounters";
+  last_seen: number; visits: number; kills: number; wipes: number;
+}
 export interface InstanceStat {
+  encounters: {name: string; killed: boolean | null}[];
   character:string; realm:string; name:string; kind:string; difficulty:string;
   progress:number; total:number; reset:number; last_visit:number|null
 }
 export interface AccountSummary {
+  mounto_installed?: boolean;
+  mount_collection?: number[] | null;
+  tracker_history?: TrackerRecord[];
   mounts?: MountStat[];
   instances?: InstanceStat[];
   flavor: string;

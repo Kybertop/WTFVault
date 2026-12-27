@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { AccountSummary } from "../lib/types";
+  import MountIcon from "./MountIcon.svelte";
   import catalog from "../lib/mount-names.json";
   let {account, inspect}: {account:AccountSummary|null; inspect:(path:string)=>void}=$props();
   let query=$state("");
@@ -31,9 +32,9 @@
     <table class="w-full text-xs text-right tabular-nums">
       <thead class="text-[#8E95A5]"><tr><th class="p-3 text-left">Mount · {rows.length}</th><th>Distance</th><th>Time</th><th class="p-3">Summons</th></tr></thead>
       <tbody>{#each rows as row}
-        <tr class="border-t border-white/5 hover:bg-white/5"><td class="text-left p-3 w-1/2">{row.name}
+        <tr class="border-t border-white/5 hover:bg-white/5"><td class="text-left p-3 w-1/2"><div class="flex items-center gap-3"><MountIcon id={row.id}/><div class="flex-1">{row.name}
           <div class="mt-2 h-1 rounded bg-white/5"><div class="bg-[#5B8DEF] h-full rounded" style:width={100*row[sort]/Math.max(rows[0][sort],0.001)+"%"}></div></div>
-        </td><td>{distance(row.km)}</td><td>{duration(row.seconds)}</td><td class="p-3">{row.summons}</td></tr>
+        </div></div></td><td>{distance(row.km)}</td><td>{duration(row.seconds)}</td><td class="p-3">{row.summons}</td></tr>
       {:else}<tr><td class="text-center p-8 text-[#8E95A5]" colspan="4">{all.length ? "No matching mounts." : "No Mounto stats saved for this account."}</td></tr>{/each}</tbody>
     </table>
   </div>

@@ -61,6 +61,7 @@ pub const ADDON_FILES: &[(&str, &str)] = &[
 pub fn ensure_companion_addon_for_root(wow_root: &std::path::Path) -> Vec<PathBuf> {
     let mut installed = Vec::new();
     for flavor in discover_flavors(wow_root) {
+        if flavor.id == "_forever_" { continue; } // Do not install the Retail TOC here.
         let addon_dir = flavor
             .path
             .join("Interface")
@@ -270,6 +271,9 @@ pub async fn install_companion_addon(
 ) -> Result<PathBuf, String> {
     if let Some(name) = SysinfoProcessChecker.running_wow_process() {
         return Err(format!("Close {name} before installing the companion."));
+    }
+    if flavor == "_forever_" {
+        return Err("The Retail companion is not installed on WoW Forever.".into());
     }
     let addon_dir = wow_root
         .join(&flavor)

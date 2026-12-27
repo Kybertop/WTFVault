@@ -77,6 +77,11 @@
     accounts.find((a) => a.flavor + "::" + a.account_id === selectedKey) ?? null
   );
 
+  let showMounts = $derived(selectedAccount?.mounto_installed === true);
+  $effect(() => {
+    if (activeView === "mounts" && !showMounts) activeView = "overview";
+  });
+
   let addonsFolderBytes = $derived(
     addonsScan ? addonsScan.addons.reduce((acc, a) => acc + a.total_bytes, 0) : 0
   );
@@ -459,6 +464,7 @@
 
     <div class="flex-1 flex min-h-0">
       <Sidebar
+        {showMounts}
         {accounts}
         {selectedKey}
         mainAccountKey={bootstrap.config.main_account_key}
@@ -535,6 +541,7 @@
             {#if bootstrap.cloud_auth.connected && bootstrap.config.wow_root}
               <CloudHistory disabled={busy || Boolean(bootstrap.running_wow_process)} retention={bootstrap.config.rollback_retention} refresh={refreshAll} />
             {/if}
+            {#key selectedKey}
             <AccountOverview
               account={selectedAccount}
               {addonsScan}
@@ -555,7 +562,8 @@
                 armoryTarget = { region, realm, name };
               }}
             />
-          {:else if activeView === "mounts"}
+            {/key}
+          {:else if activeView === "mounts" && showMounts}
             <MountsView account={selectedAccount} inspect={(path)=>{initialTreeRelPath=path;activeView="tree";}} />
           {:else if activeView === "addons"}
             <AddonsView

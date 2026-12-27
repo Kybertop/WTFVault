@@ -118,7 +118,8 @@
     errorMsg = null;
     statusMsg = null;
     try {
-      const flavor = activeInstall?.flavors[0]?.id ?? "_retail_";
+      const flavor = activeInstall?.flavors.find(f => f.id !== "_forever_")?.id;
+      if (!flavor) throw new Error("Retail Companion is unavailable for this installation.");
       const installedPath = await installCompanionAddon(selectedRoot, flavor);
       await onRefresh();
       installations = await detectWowInstallations();
@@ -350,7 +351,7 @@
             <div class="vault-card rounded-lg p-4 space-y-2">
               <div class="text-[13px] font-medium text-[#E5A93B]">No WoW installation auto-detected</div>
               <p class="text-[12px] text-[#8E95A5]">
-                Click Browse Folder or enter the path to your World of Warcraft root directory (the folder containing _retail_).
+                Click Browse Folder or enter the path to your World of Warcraft root directory (the folder containing _retail_ or _forever_).
               </p>
               <input
                 type="text"
@@ -399,11 +400,11 @@
                 {/if}
               </div>
               <p class="mt-1 text-[12px] text-[#8E95A5]">
-                Bundled with WTFVault. Close WoW to install it during setup.
+                {activeInstall?.flavors.every(f=>f.id==="_forever_") ? "WoW Forever uses local files without Retail Companion." : "Bundled with WTFVault. Close WoW to install it during setup."}
               </p>
             </div>
             <button
-              disabled={busy || !selectedRoot}
+              disabled={busy || !selectedRoot || !activeInstall?.flavors.some(f => f.id !== "_forever_")}
               onclick={handleInstallAddon}
               class="px-3.5 py-2 rounded-md bg-[#5B8DEF] hover:bg-[#4C7EE0] text-[12px] font-medium text-[#0B0C0F] shrink-0 disabled:opacity-50"
             >

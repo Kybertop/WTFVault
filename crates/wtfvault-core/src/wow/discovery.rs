@@ -10,6 +10,7 @@ pub const KNOWN_FLAVORS: &[(&str, &str)] = &[
     ("_retail_", "Retail (Midnight)"),
     ("_ptr_", "Retail PTR"),
     ("_xptr_", "Retail XPTR"),
+    ("_forever_", "WoW Forever"),
     ("_classic_", "Classic Progression"),
     ("_classic_era_", "Classic Era"),
     ("_anniversary_", "Classic Anniversary"),
@@ -84,6 +85,9 @@ pub struct AccountSummary {
     pub total_bytes: u64,
     pub total_money_copper: u64,
     pub companion_integrity: Option<CompanionIntegrity>,
+    pub mounto_installed: bool,
+    pub mount_collection: Option<Vec<u32>>,
+    pub tracker_history: Vec<TrackerRecord>,
     pub mounts: Vec<MountStat>,
     pub instances: Vec<InstanceStat>,
 }
@@ -95,6 +99,11 @@ pub fn is_excluded_wtf_file(path: &Path) -> bool {
     };
     let lower = name.to_ascii_lowercase();
     lower.ends_with(".lua.bak") || lower == "cache.md5" || lower.ends_with(".tmp")
+}
+
+pub fn is_mounto_installed(flavor_path: &Path) -> bool {
+    let dir = flavor_path.join("Interface/AddOns/Mounto");
+    ["Mounto.toc", "Mounto_Mainline.toc"].iter().any(|toc| dir.join(toc).is_file())
 }
 
 pub fn is_companion_addon_installed(flavor_path: &Path) -> bool {
@@ -347,7 +356,26 @@ pub struct MountStat {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrackerRecord {
+    pub character: String,
+    pub realm: String,
+    pub name: String,
+    pub kind: String,
+    pub last_seen: i64,
+    pub visits: u32,
+    pub kills: u32,
+    pub wipes: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Encounter {
+    pub name: String,
+    pub killed: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InstanceStat {
+    pub encounters: Vec<Encounter>,
     pub character: String,
     pub realm: String,
     pub name: String,
@@ -359,7 +387,7 @@ pub struct InstanceStat {
     pub last_visit: Option<i64>,
 }
 
-fn activity(account: &Path, meta: &mut BTreeMap<String, CompanionCharMeta>) -> (Vec<MountStat>, Vec<InstanceStat>) {
+fn activity(account: &Path, mounto: bool, history: &mut Vec<TrackerRecord>, meta: &mut BTreeMap<String, CompanionCharMeta>) -> (Vec<MountStat>, Vec<InstanceStat>) {
     let load = |name: &str, root: &str| {
         let raw = std::fs::read_to_string(account.join("SavedVariables").join(name)).ok()?;
         match parse_saved_variables(&raw).ok()?.remove(root)? {
@@ -368,14 +396,16 @@ fn activity(account: &Path, meta: &mut BTreeMap<String, CompanionCharMeta>) -> (
         }
     };
     let mut mounts = Vec::new();
-    if let Some(db) = load("Mounto.lua","MountoDB") {
-        if let Some(records) = db.get_table("stats").and_then(|t| t.get_table("mounts")) {
-            for (key,value) in &records.map {
-                let (Ok(id),LuaValue::Table(t)) = (key.parse(),value) else { continue };
-                mounts.push(MountStat { id,
-                    km: t.get_number("distance").unwrap_or_default().max(0.0) / 1093.61,
-                    seconds: t.get_number("time").unwrap_or_default() as u64,
-                    summons: t.get_number("summons").unwrap_or_default() as u64 });
+    if mounto {
+        if let Some(db) = load("Mounto.lua","MountoDB") {
+            if let Some(records) = db.get_table("stats").and_then(|t| t.get_table("mounts")) {
+                for (key,value) in &records.map {
+                    let (Ok(id),LuaValue::Table(t)) = (key.parse(),value) else { continue };
+                    mounts.push(MountStat { id,
+                        km: t.get_number("distance").unwrap_or_default().max(0.0) / 1093.61,
+                        seconds: t.get_number("time").unwrap_or_default() as u64,
+                        summons: t.get_number("summons").unwrap_or_default() as u64 });
+                }
             }
         }
     }
@@ -396,6 +426,20 @@ fn activity(account: &Path, meta: &mut BTreeMap<String, CompanionCharMeta>) -> (
                     entry.level = t.get_number("level").filter(|n| *n > 0.0).map(|n| n as u32).or(entry.level);
                 }
                 if newer { entry.last_seen_utc = Some(seen); }
+                for bucket in ["instances","encounters"] {
+                    let Some(rows) = t.get_table("stats").and_then(|s| s.get_table(bucket)) else {continue};
+                    for row in rows.map.values().chain(&rows.array) {
+                        let LuaValue::Table(s) = row else {continue};
+                        let Some(label) = s.get_str("name") else {continue};
+                        history.push(TrackerRecord {
+                            character: name.into(), realm: realm.into(), name: label.into(), kind: bucket.into(),
+                            last_seen: s.get_number("lastSeen").unwrap_or_default() as i64,
+                            visits: s.get_number("visits").unwrap_or_default() as u32,
+                            kills: s.get_number("kills").unwrap_or_default() as u32,
+                            wipes: s.get_number("wipes").unwrap_or_default() as u32,
+                        });
+                    }
+                }
                 let visits = t.get_table("stats").and_then(|s| s.get_table("instances"));
                 for (bucket,kind) in [("raids","Raid"), ("dungeons","Dungeon"), ("worldBosses","World boss")] {
                     let Some(entries) = t.get_table(bucket) else {continue};
@@ -408,7 +452,22 @@ fn activity(account: &Path, meta: &mut BTreeMap<String, CompanionCharMeta>) -> (
                             LuaValue::Table(s) if s.get_str("name")==Some(instance) => s.get_number("lastSeen").map(|d| d as i64),
                             _=>None,
                         }).max());
+                        let mut encounters = Vec::new();
+                        if let Some(rows) = i.get_table("encounters") {
+                            let mut indexed: Vec<_> = rows.map.iter().collect();
+                            indexed.sort_by_key(|(k,_)| k.parse::<usize>().unwrap_or(usize::MAX));
+                            for row in rows.array.iter().chain(indexed.into_iter().map(|(_,v)|v)) {
+                                let LuaValue::Table(boss) = row else {continue};
+                                if let Some(label) = boss.get_str("name") {
+                                    encounters.push(Encounter { name: label.into(), killed: boss.get_bool("killed") });
+                                }
+                            }
+                        }
+                        if kind == "World boss" {
+                            encounters.push(Encounter {name: instance.into(), killed: Some(true)});
+                        }
                         instances.push(InstanceStat {
+                            encounters,
                             character:name.into(),realm:realm.into(),name:instance.into(),kind:kind.into(),
                             difficulty:i.get_str("difficultyName").unwrap_or_default().into(),
                             progress:i.get_number("progress").unwrap_or_default() as u32,
@@ -544,6 +603,7 @@ struct CompanionCharMeta {
 }
 
 fn read_companion_db(
+    collection: &mut Option<Vec<u32>>,
     account_path: &Path,
 ) -> (Option<CompanionIntegrity>, BTreeMap<String, CompanionCharMeta>) {
     let db_path = account_path.join("SavedVariables").join("WTFVault.lua");
@@ -560,6 +620,17 @@ fn read_companion_db(
         _ => return (None, BTreeMap::new()),
     };
 
+    if let Some(snapshot) = db.get_table("accountCollections") {
+        if let Some(ids) = snapshot.get_table("collectedMountIds") {
+            let values: Vec<u32> = ids.array.iter().chain(ids.map.values()).filter_map(|value| match value {
+                LuaValue::Number(n) if *n > 0.0 => Some(*n as u32),
+                _ => None,
+            }).collect();
+            if snapshot.get_number("mountCount") == Some(values.len() as f64) && !values.is_empty() {
+                *collection = Some(values);
+            }
+        }
+    }
     let integrity = db.get_table("integrity").map(|int_tbl| CompanionIntegrity {
         populated: int_tbl.get_bool("populated").unwrap_or(false),
         addon_version: int_tbl.get_str("addonVersion").map(String::from),
@@ -668,6 +739,7 @@ pub fn discover_accounts(
         return Ok(Vec::new());
     }
 
+    let mounto_installed = is_mounto_installed(&wow_root.join(flavor));
     let mut accounts = Vec::new();
     for entry in std::fs::read_dir(&accounts_root)?.flatten() {
         let acc_path = entry.path();
@@ -679,11 +751,13 @@ pub fn discover_accounts(
             _ => continue,
         };
 
-        let (companion_integrity, mut char_meta) = read_companion_db(&acc_path);
+        let mut mount_collection = None;
+        let (companion_integrity, mut char_meta) = read_companion_db(&mut mount_collection, &acc_path);
         let companion_keys: HashSet<String> = char_meta.keys().cloned().collect();
         enrich_from_saved_instances(&acc_path, &mut char_meta);
         enrich_from_elvui(&acc_path, &mut char_meta);
-        let (mounts, mut instances) = activity(&acc_path, &mut char_meta);
+        let mut tracker_history = Vec::new();
+        let (mounts, mut instances) = activity(&acc_path, mounto_installed, &mut tracker_history, &mut char_meta);
         let account_saved_vars =
             scan_saved_vars_dir(&acc_path.join("SavedVariables"), "SavedVariables");
         let mut total_saved_vars_count = account_saved_vars.len();
@@ -761,7 +835,9 @@ pub fn discover_accounts(
             .sum();
 
         instances.retain(|i| characters.iter().any(|ch| char_lookup_key(&ch.realm,&ch.name) == char_lookup_key(&i.realm,&i.character)));
+        tracker_history.retain(|i| characters.iter().any(|ch| char_lookup_key(&ch.realm,&ch.name) == char_lookup_key(&i.realm,&i.character)));
         accounts.push(AccountSummary {
+            mounto_installed, mount_collection, tracker_history,
             mounts, instances,
             flavor: flavor.to_string(),
             nickname: config.nickname_for(flavor, &account_id).map(String::from),
@@ -784,6 +860,47 @@ pub fn discover_accounts(
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn forever_accounts_require_a_real_mounto_installation() {
+        let root = tempdir().unwrap();
+        let game = root.path().join("_forever_");
+        let account = game.join("WTF/Account/TEST");
+        std::fs::create_dir_all(account.join("Realm/Hero/SavedVariables")).unwrap();
+        std::fs::create_dir_all(account.join("SavedVariables")).unwrap();
+        std::fs::write(account.join("SavedVariables/Mounto.lua"), "MountoDB={}").unwrap();
+        let backup = game.join("Interface/AddOns/Mounto_Backup");
+        std::fs::create_dir_all(&backup).unwrap();
+        std::fs::write(backup.join("Mounto.toc"), "## Title: Mounto").unwrap();
+        let scan = || discover_accounts(root.path(), "_forever_", &Default::default()).unwrap().remove(0);
+        assert_eq!(discover_flavors(root.path())[0].id, "_forever_");
+        assert_eq!(scan().characters.len(), 1);
+        assert!(!scan().mounto_installed);
+        std::fs::rename(backup,game.join("Interface/AddOns/Mounto")).unwrap();
+        assert!(scan().mounto_installed);
+    }
+
+    #[test]
+    fn boss_status_history_and_collection_are_distinct() {
+        let root = tempdir().unwrap();
+        let account = root.path().join("_retail_/WTF/Account/TEST");
+        std::fs::create_dir_all(account.join("Realm/Hero/SavedVariables")).unwrap();
+        let sv = account.join("SavedVariables");
+        std::fs::create_dir_all(&sv).unwrap();
+        std::fs::write(sv.join("WTFVault.lua"), "WTFVaultDB={accountCollections={mountCount=1,collectedMountIds={363}}}").unwrap();
+        std::fs::write(sv.join("Super Instance Tracker.lua"), r#"SITDB={characters={["Realm-Hero"]={
+            stats={instances={[1]={name="Keep",visits=5,lastSeen=123}},encounters={[2]={name="King",kills=4,wipes=1}}},
+            raids={active={resetTime=4102444800,name="Keep",total=3,progress=1,encounters={
+                {name="King",killed=true},{name="Queen",killed=false},{name="Prince"}}},
+                expired={resetTime=1,name="Old"}}
+        }}}"#).unwrap();
+        let acc = discover_accounts(root.path(), "_retail_", &Default::default()).unwrap().remove(0);
+        assert_eq!(acc.mount_collection, Some(vec![363]));
+        assert_eq!(acc.instances.len(), 1);
+        assert_eq!(acc.instances[0].encounters.iter().map(|b| b.killed).collect::<Vec<_>>(), vec![Some(true),Some(false),None]);
+        assert_eq!(acc.tracker_history.len(), 2);
+        assert_eq!(acc.instances[0].last_visit, Some(123));
+    }
 
     #[test]
     fn discovers_and_deduplicates_wow_roots_with_addon_status() {

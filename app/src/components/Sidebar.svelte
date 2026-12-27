@@ -5,6 +5,7 @@
   export type NavView = "overview" | "mounts" | "addons" | "tree" | "namecheck" | "rollbacks" | "settings" | "changelog";
 
   let {
+    showMounts,
     accounts = [],
     selectedKey = null,
     mainAccountKey = null,
@@ -18,6 +19,7 @@
     onRenameAccount,
     onSetMainAccount,
   }: {
+    showMounts: boolean;
     accounts: AccountSummary[];
     selectedKey: string | null;
     mainAccountKey?: string | null;
@@ -83,10 +85,12 @@
           </svg>
           <span>Account Overview</span>
         </button>
+        {#if showMounts}
         <button onclick={() => onSelectView("mounts")} class="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-md text-[13px] {activeView === 'mounts' ? 'bg-[#1D212B] text-[#EDEFF5]' : 'text-[#8E95A5] hover:bg-[#161920]'}">
           <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 20L9 11 4 12 2 9 10 3V1l5 4c4 3 5 9 5 15Z"/><circle cx="10" cy="7" r="1"/></svg>
           Mounts
         </button>
+        {/if}
         <button
           onclick={() => onSelectView("addons")}
           class="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-md text-[13px] text-left {activeView === 'addons'
@@ -215,7 +219,7 @@
                       {acc.nickname || acc.account_id}
                     </div>
                     <div class="text-[10.5px] font-mono-code text-[#5A6170] truncate">
-                      {acc.flavor.replaceAll("_","")} {acc.nickname ? "" : "· Unnamed"}
+                      {acc.flavor === "_forever_" ? "WoW Forever" : acc.flavor.replaceAll("_","")} {acc.nickname ? "" : "· Unnamed"}
                     </div>
                   </div>
                   <button

@@ -3,9 +3,15 @@
   import type { ChangelogRelease } from "../lib/types";
   import { getChangelog, openExternalUrl } from "../lib/api";
 
-  const CURRENT_VERSION = "0.5.1";
+  const CURRENT_VERSION = "0.6.0";
 
   const OFFLINE_FALLBACK: ChangelogRelease[] = [
+    {
+      tag_name: "v0.6.0", version: "0.6.0", name: "WTFVault v0.6.0",
+      published_at: "2026-12-27T00:00:00Z",
+      html_url: "https://github.com/Kybertop/WTFVault/releases/tag/v0.6.0",
+      body: "Mounto detection, mount icons, per-character boss details and WoW Forever support.",
+    },
     {
       tag_name: "v0.5.1", version: "0.5.1", name: "WTFVault v0.5.1",
       published_at: "2026-12-26T00:00:00Z",

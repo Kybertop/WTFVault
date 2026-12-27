@@ -97,22 +97,6 @@ pub fn start_background_daemon(app: AppHandle, state: Arc<AppState>) {
             .build();
         let Ok(rt) = rt else { return };
 
-        // Wait until wow_root is configured (handles fresh installs where user picks path in wizard)
-        let watch_target = loop {
-            let wow_root = rt.block_on(async { state_watch.config.lock().await.wow_root.clone() });
-            if let Some(root) = wow_root {
-                let acc_dir = root.join("_retail_").join("WTF").join("Account");
-                if acc_dir.is_dir() {
-                    break acc_dir;
-                }
-                let wtf_dir = root.join("_retail_").join("WTF");
-                if wtf_dir.is_dir() {
-                    break wtf_dir;
-                }
-            }
-            std::thread::sleep(Duration::from_secs(5));
-        };
-
         let app_emit = app_watch.clone();
         if let Ok(mut debouncer) = new_debouncer(
             Duration::from_millis(1500),
@@ -136,11 +120,31 @@ pub fn start_background_daemon(app: AppHandle, state: Arc<AppState>) {
                 }
             },
         ) {
-            let _ = debouncer
-                .watcher()
-                .watch(&watch_target, RecursiveMode::Recursive);
+            let mut installations = None;
+            let mut watched = std::collections::BTreeSet::new();
             loop {
-                std::thread::sleep(Duration::from_secs(60));
+                let root = rt.block_on(async { state_watch.config.lock().await.wow_root.clone() });
+                let flavors: Vec<_> = root.iter().flat_map(|path| discover_flavors(path)).collect();
+                let mounto: Vec<_> = flavors.iter()
+                    .filter(|f| wtfvault_core::wow::discovery::is_mounto_installed(&f.path))
+                    .map(|f| f.path.clone()).collect();
+                if installations.as_ref().is_some_and(|prev| prev != &mounto) {
+                    let _ = app_watch.emit("wtf-files-changed", ());
+                }
+                installations = Some(mounto);
+                let targets: std::collections::BTreeSet<_> = flavors.iter()
+                    .map(|flavor| flavor.path.join("WTF"))
+                    .collect();
+                for old in watched.difference(&targets) {
+                    let _ = debouncer.watcher().unwatch(old);
+                }
+                watched.retain(|path| targets.contains(path));
+                for path in targets {
+                    if !watched.contains(&path) && debouncer.watcher().watch(&path, RecursiveMode::Recursive).is_ok() {
+                        watched.insert(path);
+                    }
+                }
+                std::thread::sleep(Duration::from_secs(10));
             }
         }
     });

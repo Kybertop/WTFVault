@@ -1,21 +1,10 @@
-## WTFVault 0.5.1
+## WTFVault 0.6.0
 
-Fixes a first-run update loop in 0.5.0. Use this build for new installations.
-
-### Changes since 0.4.0
-
-- Back up selected accounts or all accounts. Compare local and remote times, review conflicts and carry account labels to another PC.
-- Pin favorites and find your main first. See Mounto distances, summons and time, plus active Super Instance Tracker lockouts. Character values reflect saved snapshots.
-- Companion 0.2.5 installs during setup. Copy supported AceDB profiles independently and prepare a character on an existing realm before first login.
-- Browse character and account SavedVariables. Advanced editing requires explicit confirmation, a closed game and a fresh file revision. A rollback copy is created before writing. Deleting a table removes its children too.
-- Search CurseForge from installed addons. Build name variants and check public profiles. Only character creation confirms availability.
-- Armory starts with the equipped render. Interactive viewing prioritizes transmog and falls back when loading fails. History shows artwork where available.
-
-### Switching computers
-
-Exit WoW and wait for the backup to finish. On the other PC, compare and restore before launching WoW. Review conflicting saves individually. Global addon statistics travel with the account save. Concurrent offline sessions are not merged.
-
-Character selection is outside Companion's visibility. Use Clean Up to review old folders manually. Missing or old data alone does not establish that a character was deleted.
+- Mounts appears only when the selected game installation has Mounto. A saved settings file or an old backup directory no longer enables it. New installations and removals are detected while the app runs.
+- Mounts now has icons with an offline fallback.
+- Choose **Instances** on a character card with Super Instance Tracker data. Expand an active lockout to see the reset, difficulty and each recorded boss. Visits and Boss history show lifetime totals separately.
+- Known mount sources show collection status from the last available Companion snapshot. No snapshot means unknown. This does not confirm loot from a specific run. Boss and zone matching uses English names and does not check difficulty eligibility.
+- WoW Forever accounts and character folders under `_forever_` are detected separately. The desktop app monitors their WTF files without installing the Retail Companion.
 
 ### Windows x64
 
