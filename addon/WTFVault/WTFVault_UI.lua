@@ -17,8 +17,8 @@ local function CreateDarkPanel(parent, width, height)
     local frame = CreateFrame("Frame", nil, parent, "BackdropTemplate")
     frame:SetSize(width, height)
     frame:SetBackdrop({
-        bgFile = "Interface\Buttons\WHITE8X8",
-        edgeFile = "Interface\Buttons\WHITE8X8",
+        bgFile = "Interface\\Buttons\\WHITE8X8",
+        edgeFile = "Interface\\Buttons\\WHITE8X8",
         edgeSize = 1,
     })
     frame:SetBackdropColor(0.067, 0.075, 0.094, 0.96)
@@ -30,8 +30,8 @@ local function CreateFlatButton(parent, label, width, height, onClick)
     local btn = CreateFrame("Button", nil, parent, "BackdropTemplate")
     btn:SetSize(width, height)
     btn:SetBackdrop({
-        bgFile = "Interface\Buttons\WHITE8X8",
-        edgeFile = "Interface\Buttons\WHITE8X8",
+        bgFile = "Interface\\Buttons\\WHITE8X8",
+        edgeFile = "Interface\\Buttons\\WHITE8X8",
         edgeSize = 1,
     })
     btn:SetBackdropColor(0.114, 0.129, 0.169, 1)
@@ -63,8 +63,8 @@ local function CreateFlatCheckbox(parent, label, initialChecked, onChange)
     box:SetSize(16, 16)
     box:SetPoint("LEFT", 0, 0)
     box:SetBackdrop({
-        bgFile = "Interface\Buttons\WHITE8X8",
-        edgeFile = "Interface\Buttons\WHITE8X8",
+        bgFile = "Interface\\Buttons\\WHITE8X8",
+        edgeFile = "Interface\\Buttons\\WHITE8X8",
         edgeSize = 1,
     })
 
@@ -233,4 +233,83 @@ function ns:RegisterSettingsPanel()
 
     local category = Settings.RegisterCanvasLayoutCategory(panel, panel.name)
     Settings.RegisterAddOnCategory(category)
+end
+
+-- Keep the media command in this existing file for clients with a cached 0.3.0 TOC.
+-- Optional visual status for the desktop media overlay. No playback data goes into WoW.
+local marker = CreateFrame("Frame", nil, UIParent)
+marker:SetFrameStrata("TOOLTIP")
+marker:SetPoint("TOPLEFT", UIParent, "TOPLEFT")
+marker:Hide()
+
+local squares = {}
+for i = 1, 3 do
+    squares[i] = marker:CreateTexture(nil, "OVERLAY")
+end
+squares[1]:SetColorTexture(1, 0, 1)
+squares[2]:SetColorTexture(0, 1, 1)
+
+local hooked, combat
+local function refresh()
+    if not WTFVaultDB or not WTFVaultDB.mediaMarker then
+        marker:Hide()
+        return
+    end
+    local _, height = GetPhysicalScreenSize()
+    if not height or height <= 0 then return end
+    local side = 6 * UIParent:GetHeight() / height
+    marker:SetSize(side * 3, side)
+    for i, texture in ipairs(squares) do
+        texture:SetSize(side, side)
+        texture:SetPoint("TOPLEFT", marker, "TOPLEFT", (i-1)*side, 0)
+    end
+    local edit = EditModeManagerFrame
+    if edit and not hooked then
+        edit:HookScript("OnShow", refresh)
+        edit:HookScript("OnHide", refresh)
+        hooked = true
+    end
+    if combat then
+        squares[3]:SetColorTexture(1,0,0)
+    elseif edit and edit:IsShown() then
+        squares[3]:SetColorTexture(0,1,0)
+    else
+        squares[3]:SetColorTexture(0,0,1)
+    end
+    marker:Show()
+end
+
+for _, event in ipairs({"PLAYER_ENTERING_WORLD", "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED",
+                        "DISPLAY_SIZE_CHANGED", "UI_SCALE_CHANGED", "ADDON_LOADED"}) do
+    marker:RegisterEvent(event)
+end
+marker:SetScript("OnEvent", function(_, event)
+    if event == "PLAYER_REGEN_DISABLED" then
+        combat = true
+    elseif event == "PLAYER_REGEN_ENABLED" then
+        combat = false
+    elseif event == "PLAYER_ENTERING_WORLD" then
+        combat = InCombatLockdown()
+    end
+    if event ~= "ADDON_LOADED" or (EditModeManagerFrame and not hooked) then refresh() end
+end)
+SLASH_WTFVAULTMEDIA1 = "/wvmedia"
+SlashCmdList.WTFVAULTMEDIA = function(message)
+    local command = string.lower(message or ""):match("^%s*(.-)%s*$")
+    if type(WTFVaultDB) ~= "table" then
+        print("WTFVault is loading. Try /wvmedia again after login.")
+        return
+    end
+    if command == "off" then
+        WTFVaultDB.mediaMarker = false
+    elseif command == "" or command == "on" then
+        WTFVaultDB.mediaMarker = true
+    elseif command ~= "status" then
+        print("Usage: /wvmedia [on|off|status]")
+        return
+    end
+    combat = InCombatLockdown()
+    refresh()
+    local state = not WTFVaultDB.mediaMarker and "off" or (combat and "on (combat)" or "on")
+    print("WTFVault Companion v" .. ns.version .. " | Media marker " .. state .. ". /wvmedia off to disable.")
 end

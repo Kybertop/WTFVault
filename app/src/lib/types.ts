@@ -129,6 +129,7 @@ export interface StorageQuota {
 }
 
 export interface AppBootstrapState {
+  companion_updates?: string[];
   app_version: string;
   config: AppConfig;
   detected_wow_roots: string[];

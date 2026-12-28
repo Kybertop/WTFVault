@@ -23,7 +23,7 @@
 
 ## Switching PCs
 
-See the [0.9.1 guide and release notes](CHANGELOG.md). Compare before launching WoW on another PC. Wait for the upload to finish before switching computers.
+See the [0.9.2 guide and release notes](CHANGELOG.md). Compare before launching WoW on another PC. Wait for the upload to finish before switching computers.
 
 ## Features
 
@@ -33,7 +33,7 @@ See the [0.9.1 guide and release notes](CHANGELOG.md). Compare before launching 
 - **Sync safeguards** — WoW Process Lock (`Wow.exe`), Empty/Shrunk Account Guard, verified staging, and 1-click automatic **Rollbacks** before every restore or cleanup.
 - **Character Search & Ghost Cleanup** — Search hundreds of characters by name, realm, class, spec, guild, or zone, and safely remove stale/deleted character folders with automatic pre-delete rollback.
 - **Main Character Templates** — Clone per-character files, AceDB/ElvUI `profileKeys`, Edit Mode layouts, and talents to new alts.
-- **Companion WoW Addon (`v0.3.1`)** — Auto-installed and auto-updated for Retail Midnight (`## Interface: 120107`) to enrich character gold, ilvl, spec, faction, and addon metadata.
+- **Companion WoW Addon (`v0.3.2`)** — Auto-installed and auto-updated for Retail Midnight (`## Interface: 120107`) to enrich character gold, ilvl, spec, faction, and addon metadata.
 
 ---
 
@@ -42,7 +42,7 @@ See the [0.9.1 guide and release notes](CHANGELOG.md). Compare before launching 
 1. Go to [**Releases**](https://github.com/Kybertop/WTFVault/releases/latest).
 2. Download either:
    - **`WTFVault.exe`** — single standalone executable, run directly from anywhere, **or**
-   - **`WTFVault-v0.9.1-windows-x64-portable.zip`** — extract and run `WTFVault.exe`.
+   - **`WTFVault-v0.9.2-windows-x64-portable.zip`** — extract and run `WTFVault.exe`.
 3. Requires **Windows 10 / 11 (x64)** with Microsoft Edge WebView2 Runtime (pre-installed on Windows 10/11).
 
 All config, rollbacks, and sync state are stored cleanly in `%LOCALAPPDATA%\WTFVault`.

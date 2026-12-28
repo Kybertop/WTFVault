@@ -548,7 +548,7 @@
     </div>
     <label class="flex items-center gap-2 text-[12px] text-[#EDEFF5] cursor-pointer pt-1">
       <input type="checkbox" bind:checked={autoInstallAddon} class="accent-[#5B8DEF]" />
-      <span>Automatically install or update the WTFVault Companion Addon if missing</span>
+      <span>Auto-update Companion while playing · Use /reload after an update</span>
     </label>
   </section>
 

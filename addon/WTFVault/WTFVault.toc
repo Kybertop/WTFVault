@@ -2,7 +2,7 @@
 ## Title: WTFVault Companion
 ## Notes: Lightweight companion addon for WTFVault desktop sync, character gold/ilvl stats, and main template auto-apply.
 ## Author: Kybertop
-## Version: 0.3.1
+## Version: 0.3.2
 ## SavedVariables: WTFVaultDB, WTFVaultPendingMain
 ## SavedVariablesPerCharacter: WTFVaultCharDB
 
@@ -10,4 +10,3 @@ WTFVault.lua
 WTFVault_Metadata.lua
 WTFVault_Exports.lua
 WTFVault_UI.lua
-WTFVault_Media.lua

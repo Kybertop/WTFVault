@@ -171,6 +171,14 @@
       listRollbacks(),
     ]);
     bootstrap = bs;
+    if (bs.companion_updates?.length) {
+      const failed = bs.companion_updates.some(s => s.includes("update failed"));
+      banner = {
+        tone: failed ? "crimson" : "emerald",
+        text: bs.companion_updates.join(" ") + (failed ? " Retry with Refresh." :
+          bs.running_wow_process ? " Use /reload in each WoW window after combat." : "")
+      };
+    }
     if (!bs.config.onboarding_completed) {
       showWizard = true;
     }
@@ -488,7 +496,7 @@
       onOpenChangelog={() => (activeView = "changelog")}
     />
 
-    {#if showMedia}<MediaSettings close={() => showMedia = false} />{/if}
+    {#if showMedia}<MediaSettings root={bootstrap.config.wow_root} close={() => showMedia = false} />{/if}
     {#if showLauncher}
       <GameLauncher
         flavors={bootstrap.flavors}

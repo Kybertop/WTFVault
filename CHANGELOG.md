@@ -1,7 +1,7 @@
-# WTFVault 0.9.1
+# WTFVault 0.9.2 · Companion 0.3.2
 
-- Use **Update Now** or automatic startup updates with any number of WoW clients open. Only WTFVault restarts. The media widget briefly disappears during restart.
-- Companion auto-installation waits for all WoW clients to exit. Leave WTFVault running in the tray to finish a pending Companion update.
-- Game file restore and editing protections remain active. Desktop updates still verify the download, prevent automatic retry loops and avoid concurrent operations.
-
-**Upgrading from 0.9.0 or earlier while playing:** Quit the old WTFVault from the system tray and launch the new portable EXE. Older versions still enforce their original update lock. Future updates can run directly from 0.9.1.
+- Companion can install and update while WoW is running. Open WTFVault or click Refresh with Companion auto-updates enabled. The media settings also offer a manual Retail repair.
+- After combat, type **/reload** in each open client. The media command now loads from a UI file already known to Companion 0.3.0. If WoW has never loaded the addon, check the AddOns list and restart that client if necessary.
+- Enable **Hide in combat** in the desktop media settings. Type **/wvmedia** in game to enable the marker. Repeating the command keeps it on. Use **/wvmedia status** to check the loaded version and **/wvmedia off** to disable it.
+- Combat events now set the marker state directly. The desktop widget still needs a visible marker in the upper left of the foreground client.
+- Updates write bundled Companion files only, with the manifest last. Game settings, restores and account transfers retain their existing protections.

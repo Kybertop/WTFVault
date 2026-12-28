@@ -4,7 +4,19 @@
   import { settings, save, defaults, mediaKey, type Track } from "../lib/media";
   import MediaBar from "./MediaBar.svelte";
 
-  let { close }: {close: () => void} = $props();
+  import { installCompanionAddon } from "../lib/api";
+  let { close, root }: {close: () => void; root: string | null} = $props();
+  let installing = $state(false);
+  let result = $state("");
+  async function repair() {
+    if (!root || installing) return;
+    installing = true;
+    try {
+      await installCompanionAddon(root, "_retail_");
+      result = "Companion installed. Use /reload after combat, then /wvmedia.";
+    } catch (e) { result = String(e); }
+    finally { installing = false; }
+  }
   let dialog: HTMLDialogElement;
   let config = $state(settings());
   let track = $state<Track|null>(null);
@@ -49,7 +61,11 @@
   <p>Starts near the top right. Unlock and drag the song title in WoW to move it. Hover mode resumes when locked.</p>
   <label><input type="checkbox" bind:checked={config.companion}/> Hide in combat · WoW Edit Mode</label>
   {#if config.companion}
-    <p>Type <b>/wvmedia</b> once in WoW to toggle the Companion marker. WTFVault checks three pixels in the top left of the game for combat and Edit Mode. Drag the title in Edit Mode even when locked.</p>
+    {#if root}
+      <button class="mt-2" disabled={installing} onclick={repair}>{installing ? "Installing…" : "Install / repair Retail Companion"}</button>
+      {#if result}<p role="status">{result}</p>{/if}
+    {/if}
+    <p>After an update, use <b>/reload</b> in WoW. Enable the marker with <b>/wvmedia</b> and check it with <b>/wvmedia status</b>. WTFVault checks three pixels in the top left of the game for combat and Edit Mode. Drag the title in Edit Mode even when locked.</p>
   {/if}
   <footer>
     <button onclick={() => { config.x = defaults.x; config.y = defaults.y; }}>Reset position</button>

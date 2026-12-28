@@ -18,7 +18,7 @@ function GetPhysicalScreenSize() return 1920,1080 end
 function CreateFrame() return frame end
 function InCombatLockdown() return combat end
 WTFVaultDB, SlashCmdList = {}, {}
-dofile("addon/WTFVault/WTFVault_Media.lua")
+assert(loadfile("addon/WTFVault/WTFVault_UI.lua"))("WTFVault", {version="0.3.2"})
 cb(frame,"PLAYER_ENTERING_WORLD")
 assert(not frame.visible)
 SlashCmdList.WTFVAULTMEDIA()
@@ -37,4 +37,7 @@ combat=false
 cb(frame,"PLAYER_REGEN_ENABLED")
 assert(textures[3].color==2)
 SlashCmdList.WTFVAULTMEDIA()
+SlashCmdList.WTFVAULTMEDIA("status")
+assert(frame.visible)
+SlashCmdList.WTFVAULTMEDIA("off")
 assert(not frame.visible)

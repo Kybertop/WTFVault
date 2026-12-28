@@ -38,10 +38,9 @@ use wtfvault_core::{
     CloudAccountSummary, CloudDeleteResult,
 };
 
-pub const EMBEDDED_ADDON_VERSION: &str = "0.3.1";
+pub const EMBEDDED_ADDON_VERSION: &str = "0.3.2";
 
 pub const ADDON_FILES: &[(&str, &str)] = &[
-    ("WTFVault.toc", include_str!("../../../addon/WTFVault/WTFVault.toc")),
     ("WTFVault.lua", include_str!("../../../addon/WTFVault/WTFVault.lua")),
     (
         "WTFVault_Metadata.lua",
@@ -59,44 +58,53 @@ pub const ADDON_FILES: &[(&str, &str)] = &[
         "WTFVault_UI.lua",
         include_str!("../../../addon/WTFVault/WTFVault_UI.lua"),
     ),
+    // Publish the manifest last. An interrupted install can be retried on refresh.
+    ("WTFVault.toc", include_str!("../../../addon/WTFVault/WTFVault.toc")),
 ];
 
-
-pub fn ensure_companion_addon_for_root(wow_root: &std::path::Path) -> Vec<PathBuf> {
-    let mut installed = Vec::new();
-    for flavor in discover_flavors(wow_root) {
-        if flavor.id == "_forever_" { continue; } // Do not install the Retail TOC here.
-        let addon_dir = flavor
-            .path
-            .join("Interface")
-            .join("AddOns")
-            .join("WTFVault");
-        let toc_path = addon_dir.join("WTFVault.toc");
-        let needs_install = match std::fs::read_to_string(&toc_path) {
-            Ok(txt) => !txt.contains(&format!("Version: {EMBEDDED_ADDON_VERSION}"))
-                || ADDON_FILES.iter().any(|(name, _)| !addon_dir.join(name).is_file()),
-            Err(_) => true,
-        };
-        if needs_install {
-            if std::fs::create_dir_all(&addon_dir).is_ok() {
-                let mut ok = true;
-                for &(name, contents) in ADDON_FILES {
-                    if atomic_write_bytes(&addon_dir.join(name), contents.as_bytes()).is_err() {
-                        ok = false;
-                        break;
-                    }
-                }
-                if ok {
-                    installed.push(addon_dir);
-                }
+// Only bundled program files go here. SavedVariables and other game data stay locked.
+fn install_companion_files(flavor: &std::path::Path, force: bool) -> Result<Option<PathBuf>, String> {
+    let mut dir = flavor.to_owned();
+    for component in ["Interface", "AddOns", "WTFVault"] {
+        dir.push(component);
+        if let Ok(meta) = dir.symlink_metadata() {
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                if meta.file_attributes() & 0x400 != 0 { return Err("Linked AddOn folder.".into()); }
             }
+            if !meta.is_dir() { return Err("Invalid AddOn folder.".into()); }
         }
     }
-    installed
+    let toc = std::fs::read_to_string(dir.join("WTFVault.toc")).unwrap_or_default();
+    let version = toc.lines().find_map(|s| s.strip_prefix("## Version:")).map(str::trim);
+    if version.is_some_and(|v| wtfvault_core::updater::is_newer_version(EMBEDDED_ADDON_VERSION, v)) {
+        return if force { Err("A newer Companion is installed.".into()) } else { Ok(None) };
+    }
+    if !force && version == Some(EMBEDDED_ADDON_VERSION)
+        && ADDON_FILES.iter().all(|(name,_)| dir.join(name).is_file()) {
+        return Ok(None);
+    }
+    for &(name, contents) in ADDON_FILES {
+        let path = dir.join(name);
+        if std::fs::read(&path).ok().as_deref() == Some(contents.as_bytes()) { continue; }
+        atomic_write_bytes(&path, contents.as_bytes()).map_err(|e| format!("{name}: {e}"))?;
+    }
+    Ok(Some(dir))
+}
+
+fn ensure_companion_addon_for_root(wow_root: &std::path::Path) -> Vec<String> {
+    discover_flavors(wow_root).into_iter().filter(|f| f.id != "_forever_")
+        .filter_map(|f| match install_companion_files(&f.path, false) {
+            Ok(Some(_)) => Some(format!("Companion v{EMBEDDED_ADDON_VERSION} installed for {}.", f.id.trim_matches('_'))),
+            Ok(None) => None,
+            Err(e) => Some(format!("Companion update failed for {}. {e}", f.id)),
+        }).collect()
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AppBootstrapState {
+    pub companion_updates: Vec<String>,
     pub app_version: String,
     pub config: AppConfig,
     pub detected_wow_roots: Vec<PathBuf>,
@@ -162,11 +170,10 @@ pub async fn get_app_state(state: State<'_, Arc<AppState>>) -> Result<AppBootstr
             state.save_config(cfg.clone()).await?;
         }
     }
-    if cfg.auto_install_addon && SysinfoProcessChecker.running_wow_process().is_none() {
-        if let Some(root) = cfg.wow_root.as_deref() {
-            let _ = ensure_companion_addon_for_root(root);
-        }
-    }
+    let companion_updates = cfg.wow_root.as_deref()
+        .filter(|_| cfg.auto_install_addon)
+        .map(ensure_companion_addon_for_root)
+        .unwrap_or_default();
     let flavors = cfg
         .wow_root
         .as_deref()
@@ -202,6 +209,7 @@ pub async fn get_app_state(state: State<'_, Arc<AppState>>) -> Result<AppBootstr
     };
 
     Ok(AppBootstrapState {
+        companion_updates,
         app_version: env!("CARGO_PKG_VERSION").to_string(),
         e2ee_unlocked: pass.is_some(),
         config: cfg,
@@ -270,25 +278,15 @@ pub async fn detect_wow_installations(
 
 #[tauri::command]
 pub async fn install_companion_addon(
+    state: State<'_, Arc<AppState>>,
     wow_root: PathBuf,
     flavor: String,
 ) -> Result<PathBuf, String> {
-    if let Some(name) = SysinfoProcessChecker.running_wow_process() {
-        return Err(format!("Close {name} before installing the companion."));
-    }
-    if flavor == "_forever_" {
-        return Err("The Retail companion is not installed on WoW Forever.".into());
-    }
-    let addon_dir = wow_root
-        .join(&flavor)
-        .join("Interface")
-        .join("AddOns")
-        .join("WTFVault");
-    std::fs::create_dir_all(&addon_dir).map_err(map_err)?;
-    for &(name, contents) in ADDON_FILES {
-        atomic_write_bytes(&addon_dir.join(name), contents.as_bytes()).map_err(map_err)?;
-    }
-    Ok(addon_dir)
+    let _operation = state.operation.lock().await;
+    let selected = discover_flavors(&wow_root).into_iter()
+        .find(|f| f.id == flavor && f.id != "_forever_")
+        .ok_or("Select a supported WoW installation.")?;
+    install_companion_files(&selected.path, true)?.ok_or_else(|| "No Companion files installed.".into())
 }
 
 #[tauri::command]
@@ -1167,4 +1165,33 @@ pub async fn apply_transfer(
     tauri::async_runtime::spawn_blocking(move || {
         transfer::apply(&root, &data, &request, &revision, &SysinfoProcessChecker)
     }).await.map_err(map_err)?.map_err(map_err)
+}
+
+#[cfg(test)]
+mod companion_tests {
+    use super::*;
+    #[test]
+    fn upgrade_repair_and_skip_newer_companion() {
+        let root = std::env::temp_dir().join(format!("wtfvault-addon-{}-{}",std::process::id(),chrono::Utc::now().timestamp_micros()));
+        let flavor = root.join("_retail_");
+        let dir = flavor.join("Interface/AddOns/WTFVault");
+        let saved = flavor.join("WTF/Account/Test/SavedVariables/WTFVault.lua");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(saved.parent().unwrap()).unwrap();
+        std::fs::write(&saved, "WTFVaultDB = { keep = true }").unwrap();
+        let toc = dir.join("WTFVault.toc");
+        std::fs::write(&toc, "## Version: 0.3.0\nWTFVault_UI.lua").unwrap();
+        assert_eq!(ensure_companion_addon_for_root(&root).len(),1);
+        let ui = dir.join("WTFVault_UI.lua");
+        assert!(std::fs::read_to_string(&ui).unwrap().contains("/wvmedia"));
+        assert!(ensure_companion_addon_for_root(&root).is_empty());
+        std::fs::remove_file(&ui).unwrap();
+        assert!(install_companion_files(&flavor,false).unwrap().is_some());
+        assert!(ui.is_file());
+        std::fs::write(&toc, "## Version: 99.0.0").unwrap();
+        assert!(install_companion_files(&flavor,false).unwrap().is_none());
+        assert!(install_companion_files(&flavor,true).is_err());
+        assert_eq!(std::fs::read_to_string(&saved).unwrap(),"WTFVaultDB = { keep = true }");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }

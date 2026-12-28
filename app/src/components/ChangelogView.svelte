@@ -3,9 +3,15 @@
   import type { ChangelogRelease } from "../lib/types";
   import { getChangelog, openExternalUrl } from "../lib/api";
 
-  const CURRENT_VERSION = "0.9.1";
+  const CURRENT_VERSION = "0.9.2";
 
   const OFFLINE_FALLBACK: ChangelogRelease[] = [
+    {
+      tag_name: "v0.9.2", version: "0.9.2", name: "WTFVault v0.9.2",
+      published_at: "2026-12-28T00:00:00Z",
+      html_url: "https://github.com/Kybertop/WTFVault/releases/tag/v0.9.2",
+      body: "Install Companion while playing. Use /reload, then /wvmedia for combat hiding.",
+    },
     {
       tag_name: "v0.9.1", version: "0.9.1", name: "WTFVault v0.9.1",
       published_at: "2026-12-28T00:00:00Z",

@@ -123,7 +123,7 @@
       const installedPath = await installCompanionAddon(selectedRoot, flavor);
       await onRefresh();
       installations = await detectWowInstallations();
-      statusMsg = "Companion addon installed to " + installedPath;
+      statusMsg = bootstrap.running_wow_process ? "Companion installed. Use /reload in each WoW window after combat." : "Companion addon installed to " + installedPath;
     } catch (e) {
       errorMsg = String(e);
     } finally {
@@ -139,7 +139,7 @@
       if (selectedRoot.trim()) {
         const root=selectedRoot.trim();
         await updateSettings({ wow_root:root });
-        if(bootstrap.config.auto_install_addon && activeInstall?.flavors.some(f=>f.id==="_retail_") && !bootstrap.running_wow_process){
+        if(bootstrap.config.auto_install_addon && activeInstall?.flavors.some(f=>f.id==="_retail_")){
           await installCompanionAddon(root,"_retail_");
         }
         await onRefresh();
@@ -400,7 +400,7 @@
                 {/if}
               </div>
               <p class="mt-1 text-[12px] text-[#8E95A5]">
-                {activeInstall?.flavors.every(f=>f.id==="_forever_") ? "WoW Forever uses local files without Retail Companion." : "Bundled with WTFVault. Close WoW to install it during setup."}
+                {activeInstall?.flavors.every(f=>f.id==="_forever_") ? "WoW Forever uses local files without Retail Companion." : "Install while playing. Use /reload after combat."}
               </p>
             </div>
             <button
