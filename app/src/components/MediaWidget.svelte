@@ -42,7 +42,7 @@
     inLayout = true;
     try {
       view = await invoke<View>("media_layout", {layout:{
-        ...config, available:!!track || !config.locked
+        ...config, enabled:config.enabled && !config.native, available:!!track || !config.locked
       }});
       if (!view.active) { track = null; last = 0; }
       else if (Date.now() - last >= 1500) void refresh();
@@ -67,10 +67,13 @@
       save(config);
     };
   }
+  $effect(() => {
+    void invoke("native_media",{ enabled:config.enabled && config.native }).catch(() => {});
+  });
   onMount(() => {
     let timer: ReturnType<typeof setTimeout>;
     const tick = () => {
-      if (config.enabled || view.active) void layout();
+      if ((config.enabled && !config.native) || view.active) void layout();
       timer = setTimeout(tick,view.active ? 200 : 550);
     };
     const update = (e:StorageEvent) => {

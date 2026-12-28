@@ -38,7 +38,7 @@ use wtfvault_core::{
     CloudAccountSummary, CloudDeleteResult,
 };
 
-pub const EMBEDDED_ADDON_VERSION: &str = "0.3.2";
+pub const EMBEDDED_ADDON_VERSION: &str = "0.4.0";
 
 pub const ADDON_FILES: &[(&str, &str)] = &[
     ("WTFVault.lua", include_str!("../../../addon/WTFVault/WTFVault.lua")),

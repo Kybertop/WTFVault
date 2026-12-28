@@ -73,11 +73,17 @@ pub async fn media_track(previous: Option<[String;3]>) -> Option<Track> {
 
 #[tauri::command]
 pub async fn media_control(app_id: String, action: String) -> bool {
-    tauri::async_runtime::spawn_blocking(move || -> Option<bool> {
+    tauri::async_runtime::spawn_blocking(move || playback(Some(&app_id), &action))
+        .await.ok().flatten().unwrap_or(false)
+}
+
+fn playback(app_id: Option<&str>, action: &str) -> Option<bool> {
         let session = current()?;
-        if session.SourceAppUserModelId().ok()?.to_string() != app_id { return None; }
+        if let Some(id) = app_id {
+            if session.SourceAppUserModelId().ok()?.to_string() != id { return None; }
+        }
         let info = session.GetPlaybackInfo().ok()?;
-        let command = match action.as_str() {
+        let command = match action {
             "previous" => session.TrySkipPreviousAsync(),
             "next" => session.TrySkipNextAsync(),
             "toggle" if info.Controls().ok()?.IsPlayPauseToggleEnabled().unwrap_or(false) =>
@@ -87,10 +93,9 @@ pub async fn media_control(app_id: String, action: String) -> bool {
             _ => return None,
         };
         command.ok()?.get().ok()
-    }).await.ok().flatten().unwrap_or(false)
 }
 
-fn is_game(hwnd: HWND) -> bool {
+pub(crate) fn is_game(hwnd: HWND) -> bool {
     unsafe {
         let mut pid = 0;
         GetWindowThreadProcessId(hwnd, &mut pid);
@@ -113,7 +118,6 @@ pub struct Layout {
     x: f64,
     y: f64,
     hover: bool,
-    companion: bool,
     available: bool,
     locked: bool,
 }
@@ -126,23 +130,70 @@ pub struct View {
     height: i32,
 }
 
-// Three 6px squares drawn by Companion at the top left of the WoW client.
-// Only sample their centers, only for the foreground game and with explicit opt-in.
-fn marker(origin: POINT) -> (bool, bool) {
-    unsafe {
-        let dc = GetDC(std::ptr::null_mut());
-        if dc.is_null() { return (false,false); }
-        let colors = [3,9,15].map(|x| GetPixel(dc, origin.x+x, origin.y+3));
-        ReleaseDC(std::ptr::null_mut(),dc);
-        decode(colors)
-    }
+// The native bar draws a 240ms highlight on release. No screen polling at rest.
+// Restrict sampling to five points next to an actual click in foreground WoW.
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+static NATIVE: AtomicBool = AtomicBool::new(false);
+static START: std::sync::Once = std::sync::Once::new();
+
+#[tauri::command]
+pub fn native_media(window: tauri::WebviewWindow, enabled: bool) {
+    if window.label() != "media" { return; }
+    NATIVE.store(enabled, Ordering::Release);
+    if enabled { START.call_once(|| { std::thread::spawn(native_loop); }); }
 }
 
-fn decode([a,b,c]: [u32;3]) -> (bool,bool) {
-    let matches = |pixel:u32, color:u32| (0..3).all(|i|
-        ((pixel >> (i*8)) & 255).abs_diff((color >> (i*8)) & 255) < 70);
-    if !matches(a,0xff00ff) || !matches(b,0xffff00) { return (false,false); }
-    (matches(c,0x0000ff), matches(c,0x00ff00))
+fn decode(colors: [u32;5]) -> Option<&'static str> {
+    let matches = |pixel:u32, rgb:[u32;3]| pixel != u32::MAX && rgb.iter().enumerate()
+        .all(|(i,c)| ((pixel >> (i*8)) & 255).abs_diff(*c) <= 48);
+    if ![0,4].iter().all(|i| matches(colors[*i],[32,112,240])) ||
+        ![1,3].iter().all(|i| matches(colors[*i],[158,226,255])) { return None; }
+    [([168,92,245],"previous"),([32,227,169],"toggle"),([255,156,56],"next")]
+        .into_iter().find(|(rgb,_)| matches(colors[2],*rgb)).map(|(_,action)| action)
+}
+
+fn native_loop() {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState,VK_LBUTTON};
+    let mut pressed = std::ptr::null_mut();
+    loop {
+        if !NATIVE.load(Ordering::Acquire) {
+            pressed = std::ptr::null_mut();
+            std::thread::sleep(Duration::from_millis(400));
+            continue;
+        }
+        std::thread::sleep(Duration::from_millis(12));
+        unsafe {
+            let fg = GetForegroundWindow();
+            if GetAsyncKeyState(VK_LBUTTON as i32) < 0 {
+                pressed = fg;
+                continue;
+            }
+            if std::mem::replace(&mut pressed,std::ptr::null_mut()) != fg || fg.is_null() || !is_game(fg) {
+                continue;
+            }
+            let mut cursor = POINT::default();
+            let mut origin = POINT::default();
+            let mut rect = RECT::default();
+            if GetCursorPos(&mut cursor)==0 || GetClientRect(fg,&mut rect)==0 ||
+                ClientToScreen(fg,&mut origin)==0 || cursor.x-origin.x < 15 ||
+                cursor.x-origin.x >= rect.right-15 || cursor.y < origin.y ||
+                cursor.y >= origin.y+rect.bottom { continue; }
+            std::thread::sleep(Duration::from_millis(72));
+            if !NATIVE.load(Ordering::Acquire) || fg != GetForegroundWindow() { continue; }
+            let dc = GetDC(std::ptr::null_mut());
+            if dc.is_null() { continue; }
+            let colors = [-12,-6,0,6,12].map(|x| GetPixel(dc,cursor.x+x,cursor.y));
+            ReleaseDC(std::ptr::null_mut(),dc);
+            if let Some(action) = decode(colors) {
+                if NATIVE.load(Ordering::Acquire) && fg == GetForegroundWindow() {
+                    let _ = playback(None,action);
+                    // Do not decode a second click on the same fading highlight.
+                    std::thread::sleep(Duration::from_millis(175));
+                }
+            }
+        }
+    }
 }
 
 #[tauri::command]
@@ -166,14 +217,13 @@ pub fn media_layout(window: tauri::WebviewWindow, layout: Layout) -> View {
         let width = rect.right-w-16;
         let height = rect.bottom-h-16;
         if width < 0 || height < 0 { hide(); return View::default(); }
-        let (combat,editing) = if layout.companion { marker(origin) } else { (false,false) };
-        let view = View {active: !combat,editing,width,height};
+        let view = View {active:true,editing:false,width,height};
         let x = origin.x + 8 + (layout.x.clamp(0.,1.) * width as f64).round() as i32;
         let y = origin.y + 8 + (layout.y.clamp(0.,1.) * height as f64).round() as i32;
         let mut cursor = POINT::default();
         let hovered = GetCursorPos(&mut cursor) != 0 && (x..x+w).contains(&cursor.x)
             && (y..y+h).contains(&cursor.y);
-        if combat || (!editing && (!layout.available || (layout.hover && !hovered && layout.locked))) {
+        if !layout.available || (layout.hover && !hovered && layout.locked) {
             hide();
         } else if frame.left != x || frame.top != y || IsWindowVisible(widget) == 0 {
             SetWindowPos(widget,HWND_TOPMOST,x,y,0,0,SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW);
@@ -196,11 +246,12 @@ mod tests {
     }
 
     #[test]
-    fn marker_requires_both_signature_colors() {
-        assert_eq!(decode([0xff00ff,0xffff00,0xff]), (true,false));
-        assert_eq!(decode([0xff00ff,0xffff00,0xff00]), (false,true));
-        assert_eq!(decode([0xff00ff,0xffff00,0xff0000]), (false,false));
-        assert_eq!(decode([0xffffff,0xffff00,0xff]), (false,false));
-        assert_eq!(decode([0xff00ff,0xffffffff,0xff00]), (false,false));
+    fn native_highlight_is_action_specific() {
+        let code = |center| decode([0xf07020,0xffe29e,center,0xffe29e,0xf07020]);
+        assert_eq!(code(0xf55ca8),Some("previous"));
+        assert_eq!(code(0xa9e320),Some("toggle"));
+        assert_eq!(code(0x389cff),Some("next"));
+        assert_eq!(code(0xffffff),None);
+        assert_eq!(decode([0xa9e320;5]),None);
     }
 }

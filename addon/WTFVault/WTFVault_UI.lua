@@ -235,81 +235,241 @@ function ns:RegisterSettingsPanel()
     Settings.RegisterAddOnCategory(category)
 end
 
--- Keep the media command in this existing file for clients with a cached 0.3.0 TOC.
--- Optional visual status for the desktop media overlay. No playback data goes into WoW.
-local marker = CreateFrame("Frame", nil, UIParent)
-marker:SetFrameStrata("TOOLTIP")
-marker:SetPoint("TOPLEFT", UIParent, "TOPLEFT")
-marker:Hide()
+-- Native controls stay in the original UI file so an existing client can /reload.
+local bar = CreateFrame("Frame", "WTFVaultMediaBar", UIParent, "BackdropTemplate")
+bar:SetSize(144, 44)
+bar:SetFrameStrata("MEDIUM")
+bar:SetMovable(true)
+bar:SetClampedToScreen(true)
+bar:SetBackdrop({bgFile="Interface\\Buttons\\WHITE8X8", edgeFile="Interface\\Buttons\\WHITE8X8", edgeSize=1})
+bar:SetBackdropColor(.045,.065,.105,.94)
+bar:SetBackdropBorderColor(.36,.54,.79,.8)
+bar:Hide()
 
-local squares = {}
-for i = 1, 3 do
-    squares[i] = marker:CreateTexture(nil, "OVERLAY")
+local function db()
+    return type(WTFVaultDB)=="table" and WTFVaultDB or nil
 end
-squares[1]:SetColorTexture(1, 0, 1)
-squares[2]:SetColorTexture(0, 1, 1)
+local function place()
+    local t = db()
+    bar:ClearAllPoints()
+    bar:SetPoint("CENTER", UIParent, "CENTER", t and tonumber(t.mediaX) or 0, t and tonumber(t.mediaY) or 160)
+end
+local editing, fighting, hooked, moving = false, false, false, false
+local buttons = {}
+local function drop()
+    if not moving then return end
+    moving = false
+    bar:StopMovingOrSizing()
+    local x,y = bar:GetCenter()
+    local cx,cy = UIParent:GetCenter()
+    if x and cx and db() then
+        WTFVaultDB.mediaX, WTFVaultDB.mediaY = x-cx,y-cy
+        place()
+    end
+end
 
-local hooked, combat
+-- A short equalizer highlight at the release point. No persistent screen indicator.
+local flash = CreateFrame("Frame", nil, UIParent)
+flash:SetFrameStrata("TOOLTIP")
+flash:SetSize(30,8)
+flash:EnableMouse(false)
+flash:Hide()
+local strips = {}
+local palette = {{32,112,240},{158,226,255},{0,0,0},{158,226,255},{32,112,240}}
+local actionColors = {{168,92,245},{32,227,169},{255,156,56}}
+for i,color in ipairs(palette) do
+    local tex = flash:CreateTexture(nil,"OVERLAY")
+    tex:SetPoint("CENTER",flash,"CENTER",(i-3)*6,0)
+    tex:SetSize(6, i==3 and 10 or 6)
+    tex:SetColorTexture(color[1]/255,color[2]/255,color[3]/255)
+    strips[i] = tex
+end
+local pulse = 0
+local function clicked(index)
+    if editing or not bar:IsShown() then return end
+    local x,y = GetCursorPosition()
+    flash:SetScale(1/UIParent:GetEffectiveScale())
+    flash:ClearAllPoints()
+    flash:SetPoint("CENTER",UIParent,"BOTTOMLEFT",x,y)
+    local color = actionColors[index]
+    strips[3]:SetColorTexture(color[1]/255,color[2]/255,color[3]/255)
+    flash:Show()
+    pulse = pulse + 1
+    local tag = pulse
+    C_Timer.After(.24,function() if pulse==tag then flash:Hide() end end)
+end
+
+local function line(parent,x,w,h)
+    local t = parent:CreateTexture(nil,"ARTWORK")
+    t:SetPoint("CENTER",parent,"CENTER",x,0)
+    t:SetSize(w,h)
+    t:SetColorTexture(.91,.95,1)
+end
+for i=1,3 do
+    local b = CreateFrame("Button",nil,bar)
+    b:SetSize(42,34)
+    b:SetPoint("CENTER",bar,"CENTER",(i-2)*46,0)
+    local bg = b:CreateTexture(nil,"BACKGROUND")
+    bg:SetAllPoints()
+    bg:SetColorTexture(.24,.45,.82,i==2 and .85 or .16)
+    local hover = b:CreateTexture(nil,"HIGHLIGHT")
+    hover:SetAllPoints()
+    hover:SetColorTexture(.68,.85,1,.25)
+    local dir = i==1 and -1 or 1
+    for j=0,8 do line(b,dir*(j-4)+(i==2 and -4 or 0),1.1,14-j*1.5) end
+    if i==2 then line(b,4,2,13); line(b,8,2,13) else line(b,dir*7,2,14) end
+    b:SetScript("OnClick",function() clicked(i) end)
+    buttons[i] = b
+end
+local caption = bar:CreateFontString(nil,"OVERLAY","GameFontHighlightSmall")
+caption:SetPoint("BOTTOM",bar,"TOP",0,5)
+caption:SetText("WTFVault Media  •  Drag")
+bar:RegisterForDrag("LeftButton")
+bar:SetScript("OnDragStart",function()
+    if editing and not fighting then moving=true; bar:StartMoving() end
+end)
+bar:SetScript("OnDragStop",drop)
 local function refresh()
-    if not WTFVaultDB or not WTFVaultDB.mediaMarker then
-        marker:Hide()
+    local t = db()
+    editing = not fighting and EditModeManagerFrame and EditModeManagerFrame:IsShown() or false
+    if not editing then drop() end
+    local shown = t and t.mediaNative and (not fighting or t.mediaCombat==false) or false
+    if not shown then flash:Hide() end
+    bar:SetShown(shown)
+    caption:SetShown(editing)
+    bar:EnableMouse(editing)
+    for _,b in ipairs(buttons) do b:EnableMouse(not editing) end
+    bar:SetBackdropBorderColor(.36,.64,1,editing and 1 or .48)
+    if shown then bar:SetAlpha(editing and 1 or (t.mediaHover and 0 or t.mediaOpacity or 1)) end
+end
+local elapsed = 0
+bar:SetScript("OnUpdate",function(_,dt)
+    elapsed=elapsed+dt
+    if elapsed < .05 or editing then return end
+    elapsed=0
+    local t = db()
+    if t then bar:SetAlpha(bar:IsMouseOver() and 1 or (t.mediaHover and 0 or t.mediaOpacity or 1)) end
+end)
+local function hookEdit()
+    if hooked or not EditModeManagerFrame then return end
+    hooked = true
+    EditModeManagerFrame:HookScript("OnShow",refresh)
+    EditModeManagerFrame:HookScript("OnHide",refresh)
+end
+
+local alert = UIParent:CreateFontString(nil,"OVERLAY","GameFontNormalLarge")
+alert:SetPoint("CENTER",UIParent,"CENTER",0,105)
+alert:SetText("Follow ended")
+alert:SetTextColor(1,.5,.18)
+alert:Hide()
+local events = CreateFrame("Frame")
+for _,event in ipairs({"PLAYER_ENTERING_WORLD","PLAYER_REGEN_DISABLED","PLAYER_REGEN_ENABLED","ADDON_LOADED","AUTOFOLLOW_BEGIN","AUTOFOLLOW_END"}) do
+    pcall(events.RegisterEvent, events, event)
+end
+local serial = 0
+events:SetScript("OnEvent",function(_,event)
+    if event=="ADDON_LOADED" then hookEdit(); return end
+    if event=="AUTOFOLLOW_BEGIN" then alert:Hide(); return end
+    if event=="AUTOFOLLOW_END" then
+        if db() and WTFVaultDB.followAlert ~= false then
+            alert:SetText("Follow ended  •  "..UnitName("player"))
+            serial=serial+1
+            local tag=serial
+            alert:Show()
+            C_Timer.After(4,function() if tag==serial then alert:Hide() end end)
+        end
         return
     end
-    local _, height = GetPhysicalScreenSize()
-    if not height or height <= 0 then return end
-    local side = 6 * UIParent:GetHeight() / height
-    marker:SetSize(side * 3, side)
-    for i, texture in ipairs(squares) do
-        texture:SetSize(side, side)
-        texture:SetPoint("TOPLEFT", marker, "TOPLEFT", (i-1)*side, 0)
-    end
-    local edit = EditModeManagerFrame
-    if edit and not hooked then
-        edit:HookScript("OnShow", refresh)
-        edit:HookScript("OnHide", refresh)
-        hooked = true
-    end
-    if combat then
-        squares[3]:SetColorTexture(1,0,0)
-    elseif edit and edit:IsShown() then
-        squares[3]:SetColorTexture(0,1,0)
-    else
-        squares[3]:SetColorTexture(0,0,1)
-    end
-    marker:Show()
-end
-
-for _, event in ipairs({"PLAYER_ENTERING_WORLD", "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED",
-                        "DISPLAY_SIZE_CHANGED", "UI_SCALE_CHANGED", "ADDON_LOADED"}) do
-    marker:RegisterEvent(event)
-end
-marker:SetScript("OnEvent", function(_, event)
-    if event == "PLAYER_REGEN_DISABLED" then
-        combat = true
-    elseif event == "PLAYER_REGEN_ENABLED" then
-        combat = false
-    elseif event == "PLAYER_ENTERING_WORLD" then
-        combat = InCombatLockdown()
-    end
-    if event ~= "ADDON_LOADED" or (EditModeManagerFrame and not hooked) then refresh() end
+    if event=="PLAYER_ENTERING_WORLD" then
+        fighting=InCombatLockdown()
+        if db() then WTFVaultDB.mediaMarker=nil end
+        place()
+        hookEdit()
+    else fighting=event=="PLAYER_REGEN_DISABLED" end
+    refresh()
 end)
 SLASH_WTFVAULTMEDIA1 = "/wvmedia"
 SlashCmdList.WTFVAULTMEDIA = function(message)
-    local command = string.lower(message or ""):match("^%s*(.-)%s*$")
-    if type(WTFVaultDB) ~= "table" then
-        print("WTFVault is loading. Try /wvmedia again after login.")
-        return
-    end
-    if command == "off" then
-        WTFVaultDB.mediaMarker = false
-    elseif command == "" or command == "on" then
-        WTFVaultDB.mediaMarker = true
-    elseif command ~= "status" then
-        print("Usage: /wvmedia [on|off|status]")
-        return
-    end
-    combat = InCombatLockdown()
+    local cmd = string.lower(message or ""):match("^%s*(.-)%s*$")
+    local t = db()
+    if not t then return end
+    local opacity = tonumber(cmd:match("^opacity (%d+)$") or "")
+    if cmd=="" or cmd=="on" then t.mediaNative=true
+    elseif cmd=="off" then t.mediaNative=false
+    elseif cmd=="reset" then t.mediaX,t.mediaY=nil,nil; place()
+    elseif cmd=="hover" then t.mediaHover=not t.mediaHover
+    elseif cmd=="combat" then t.mediaCombat=t.mediaCombat==false
+    elseif cmd=="follow" then t.followAlert=t.followAlert==false; alert:Hide()
+    elseif opacity then t.mediaOpacity=math.max(.15, math.min(1,opacity/100))
+    elseif cmd~="status" then print("/wvmedia on | off | reset | hover | opacity 75 | combat | follow | status"); return end
     refresh()
-    local state = not WTFVaultDB.mediaMarker and "off" or (combat and "on (combat)" or "on")
-    print("WTFVault Companion v" .. ns.version .. " | Media marker " .. state .. ". /wvmedia off to disable.")
+    local function flag(v) return v and "on" or "off" end
+    print("WTFVault "..ns.version.." • Media "..flag(t.mediaNative).." • Hover "..flag(t.mediaHover).." • Hide in combat "..flag(t.mediaCombat~=false).." • Follow alert "..flag(t.followAlert~=false))
+end
+
+-- Listen to SilverDragon's public callback. No targeting, scanning or macro execution.
+local dragons = {[32491]="Time-Lost Proto-Drake", [32630]="Vyragosa"}
+local sightings = CreateFrame("Frame",nil,UIParent)
+sightings:SetSize(420,65)
+sightings:SetFrameStrata("HIGH")
+sightings:SetPoint("TOP",UIParent,"TOP",0,-115)
+sightings:EnableMouse(false)
+local title = sightings:CreateFontString(nil,"OVERLAY","GameFontNormalLarge")
+title:SetPoint("TOP")
+local detail = sightings:CreateFontString(nil,"OVERLAY","GameFontHighlight")
+detail:SetPoint("TOP",title,"BOTTOM",0,-5)
+sightings:Hide()
+local connected, last, generation = false, {}, 0
+local function seen(_,id,zone,x,y,dead,source)
+    if issecretvalue and (issecretvalue(id) or issecretvalue(source) or issecretvalue(dead)
+        or issecretvalue(x) or issecretvalue(y)) then return end
+    local t = db()
+    if not t or dead or source=="fake" then return end
+    local test = source=="preview"
+    if not test and (t.rareMode=="off" or (not dragons[id] and t.rareMode~="all")) then return end
+    local channel, sender = string.match(source or "", "^sync:([^:]+):(.+)$")
+    if channel and channel~="PARTY" and channel~="RAID" then return end
+    local who = sender or (UnitName("player").." - "..GetRealmName())
+    local now = GetTime()
+    local key = tostring(id)..who
+    if not test then
+        if last[key] and now-last[key]<20 then return end
+        last[key]=now
+    end
+    local name = dragons[id] or (SilverDragon and SilverDragon:NameForMob(id)) or "Rare"
+    local coords = ""
+    if type(x)=="number" and type(y)=="number" and x>0 and y>0 and x<=1 and y<=1 then
+        coords = string.format("  •  %.1f, %.1f",100*x,100*y)
+    end
+    local label = (test and "Preview  •  " or (sender and "Group report  •  " or "Spotted by  •  "))..who..coords
+    generation=generation+1
+    local current = generation
+    title:SetText(name)
+    detail:SetText(label)
+    sightings:Show()
+    print("|cffffc45c"..name.."|r  "..label)
+    if not sender and not test and FlashClientIcon then pcall(FlashClientIcon,true) end
+    C_Timer.After(16,function() if current==generation then sightings:Hide() end end)
+end
+local function connect()
+    if not connected and SilverDragon and SilverDragon.RegisterCallback then
+        SilverDragon.RegisterCallback(sightings,"Seen",seen)
+        connected=true
+    end
+end
+sightings:RegisterEvent("ADDON_LOADED")
+sightings:RegisterEvent("PLAYER_LOGIN")
+sightings:SetScript("OnEvent",connect)
+connect()
+SLASH_WTFVAULTRARE1="/wvrare"
+SlashCmdList.WTFVAULTRARE=function(message)
+    local mode=string.lower(message or ""):match("^%s*(.-)%s*$")
+    if not db() then return end
+    connect()
+    if mode=="test" then
+        seen(nil,32491,nil,0,0,false,"preview")
+    elseif mode=="off" or mode=="dragons" or mode=="all" then
+        WTFVaultDB.rareMode=mode
+    end
+    print("WTFVault • SilverDragon "..(connected and "connected" or "missing").." • "..(WTFVaultDB.rareMode or "dragons").." • /wvrare dragons | all | test | off")
 end

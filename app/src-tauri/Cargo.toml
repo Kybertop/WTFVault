@@ -3,7 +3,7 @@ resolver = "3"
 
 [package]
 name = "wtfvault-app"
-version = "0.9.2"
+version = "0.10.0"
 edition = "2021"
 rust-version = "1.85"
 authors = ["Kybertop"]
@@ -29,7 +29,7 @@ tauri-plugin-opener = "2"
 tauri-plugin-single-instance = "2"
 windows = { version = "0.61.3", features = ["Media_Control", "Storage_Streams"] }
 base64 = "0.22"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_Graphics_Gdi"] }
 tokio = { version = "1.43", features = ["rt-multi-thread", "macros", "sync", "time"] }
 tracing = "0.1"
 tracing-subscriber = "0.3"

@@ -3,9 +3,15 @@
   import type { ChangelogRelease } from "../lib/types";
   import { getChangelog, openExternalUrl } from "../lib/api";
 
-  const CURRENT_VERSION = "0.9.2";
+  const CURRENT_VERSION = "0.10.0";
 
   const OFFLINE_FALLBACK: ChangelogRelease[] = [
+    {
+      tag_name: "v0.10.0", version: "0.10.0", name: "WTFVault v0.10.0",
+      published_at: "2026-12-28T00:00:00Z",
+      html_url: "https://github.com/Kybertop/WTFVault/releases/tag/v0.10.0",
+      body: "Native media buttons, desktop window layouts, follow alerts and SilverDragon sightings. No corner marker.",
+    },
     {
       tag_name: "v0.9.2", version: "0.9.2", name: "WTFVault v0.9.2",
       published_at: "2026-12-28T00:00:00Z",

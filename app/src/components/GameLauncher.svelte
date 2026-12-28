@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { invoke } from "@tauri-apps/api/core";
   import { onMount } from "svelte";
   import { launchWow } from "../lib/api";
   import type { FlavorInfo, SyncConfirmationPayload } from "../lib/types";
@@ -15,6 +16,19 @@
   } = $props();
 
   let dialog: HTMLDialogElement;
+  let columns = $state(0);
+  let windows = $state(0);
+  let arranging = $state(false);
+  let layoutInfo = $state("");
+  async function arrange(action: "count"|"tile"|"restore") {
+    arranging = true;
+    try {
+      const n = await invoke<number>("window_layout",{action,columns});
+      if (action === "count") windows = n;
+      layoutInfo = action === "count" ? "" : (action === "tile" ? "Arranged " : "Restored ") + n + " windows.";
+    } catch (e) { if (action !== "count") layoutInfo = String(e); }
+    finally { arranging = false; }
+  }
   let clients = $derived(flavors.filter(f => f.executable));
   let selected = $state("");
   let client = $derived(clients.find(f => f.id === selected));
@@ -56,6 +70,7 @@
       }
     } catch {}
     dialog.showModal();
+    void arrange("count");
   });
 
   async function start() {
@@ -89,6 +104,22 @@
     <h2 class="font-semibold" id="launcher-title">Play World of Warcraft</h2>
     <button aria-label="Close" disabled={starting} onclick={() => dialog.close()} class="size-7 rounded text-xl text-slate-400 hover:bg-white/10">×</button>
   </header>
+  {#if running || windows}
+    <details class="mx-5 mt-4 rounded-lg border border-white/10 bg-[#181e29] p-3 text-xs">
+      <summary class="cursor-pointer">Window grid · {windows} windowed clients</summary>
+      <div class="mt-3 flex flex-wrap gap-3 items-center">
+        <select aria-label="Grid columns" bind:value={columns} class="rounded bg-[#10141a] p-1.5">
+          <option value={0}>Auto</option>
+          {#each [1,2,3,4] as n}<option value={n}>{n} columns</option>{/each}
+        </select>
+        <button disabled={arranging} class="text-[#96bcff]" onclick={() => arrange("tile")}>Tile windows</button>
+        <button disabled={arranging} onclick={() => arrange("restore")}>Undo layout</button>
+      </div>
+      <p class="mt-2 text-[#a3b2cc]">Uses this monitor. Double-click a game title bar to maximize or return. Undo is available until WTFVault exits.</p>
+      <p class="mt-2 text-[#a3b2cc]">Companion · /wvrare test previews sightings. /wvmedia follow toggles follow alerts.</p>
+      {#if layoutInfo}<p role="status" class="mt-2">{layoutInfo}</p>{/if}
+    </details>
+  {/if}
   {#if clients.length}
     <div class="p-5 space-y-4 text-[13px]">
       <label class="block">Game version

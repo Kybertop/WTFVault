@@ -1,5 +1,6 @@
 mod commands;
 mod media;
+mod tiles;
 mod model_proxy;
 mod daemon;
 mod tray;
@@ -119,6 +120,8 @@ pub fn run() {
             commands::google_drive_login,
             commands::google_drive_logout,
             commands::set_e2ee_passphrase,
+            tiles::window_layout,
+            media::native_media,
             media::media_layout,
             media::media_track,
             media::media_control,
