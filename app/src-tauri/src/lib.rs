@@ -104,6 +104,8 @@ pub fn run() {
             commands::scan_flavor_addons,
             commands::inspect_saved_variables,
             commands::edit_saved_setting,
+            commands::preview_transfer,
+            commands::apply_transfer,
             commands::clear_addon_settings_cmd,
             commands::compare_with_cloud,
             commands::get_backup_preview_cmd,

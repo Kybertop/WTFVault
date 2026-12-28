@@ -56,9 +56,8 @@ pub fn start_background_daemon(app: AppHandle, state: Arc<AppState>) {
             let running = checker.running_wow_process();
             let is_running = running.is_some();
 
-            if is_running != was_wow_running {
-                let _ = app_loop.emit("wow-process-changed", &running);
-            }
+            // A client can start and exit between polls while the UI still shows it running.
+            let _ = app_loop.emit("wow-process-changed", &running);
 
             if was_wow_running && !is_running {
                 tokio::time::sleep(Duration::from_secs(3)).await;

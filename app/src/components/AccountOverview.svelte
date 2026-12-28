@@ -30,6 +30,7 @@
     onRefresh,
     onBackupNow,
     onOpenCompare,
+    onTransfer,
     onOpenTreeFile,
     onOpenArmory,
   }: {
@@ -44,6 +45,7 @@
     onRefresh?: () => Promise<void>;
     onBackupNow: () => void;
     onOpenCompare: () => void;
+    onTransfer?: () => void;
     onOpenTreeFile: (relPath: string) => void;
     onOpenArmory?: (region: string, realm: string, name: string) => void;
   } = $props();
@@ -381,6 +383,12 @@
             class="px-3 py-1.5 rounded-md bg-[#161920] hover:bg-[#1D212B] border border-white/[0.08] text-[12px] text-[#EDEFF5]"
           >
             {isMainAccount ? "Unset Main Account" : "Set as Main Account"}
+          </button>
+        {/if}
+        {#if onTransfer}
+          <button disabled={busy} onclick={onTransfer}
+            class="px-3 py-1.5 rounded-md bg-[#161920] hover:bg-[#1D212B] border border-white/[0.08] text-[12px] text-[#EDEFF5]">
+            Transfer AddOns
           </button>
         {/if}
         <button

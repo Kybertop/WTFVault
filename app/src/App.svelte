@@ -34,6 +34,7 @@
   import GameLauncher from "./components/GameLauncher.svelte";
   import Titlebar from "./components/Titlebar.svelte";
   import Sidebar, { type NavView } from "./components/Sidebar.svelte";
+  import TransferDialog from "./components/TransferDialog.svelte";
   import AccountOverview from "./components/AccountOverview.svelte";
   import CloudHistory from "./components/CloudHistory.svelte";
   import MountsView from "./components/MountsView.svelte";
@@ -67,6 +68,7 @@
   let refreshing = $state(false);
   let startupSettingsPulled = false;
   let banner = $state<{ tone: "emerald" | "crimson"; text: string } | null>(null);
+  let transferSource = $state<AccountSummary | null>(null);
   let showLauncher = $state(false);
   let showWizard = $state(false);
   let syncProgress = $state<SyncProgress | null>(null);
@@ -417,7 +419,7 @@
       if (!busy && !showWizard && !activeDiff) handleOpenCompare();
     }).then((u) => unsubs.push(u));
     listen<string | null>("wow-process-changed", (ev) => {
-      if (bootstrap) bootstrap = { ...bootstrap, running_wow_process: ev.payload };
+      if (bootstrap && bootstrap.running_wow_process !== ev.payload) bootstrap = { ...bootstrap, running_wow_process: ev.payload };
     }).then((u) => unsubs.push(u));
     listen<string>("wow-resize-error", ev => {
       banner = { tone: "crimson", text: ev.payload };
@@ -574,6 +576,8 @@
               onToggleMainAccount={() => handleSetMainAccount(selectedKey === bootstrap?.config.main_account_key ? null : selectedKey)}
               onRefresh={handleManualRefresh}
               onBackupNow={() => (showBackupModal = true)}
+              onTransfer={accounts.some(a => a.flavor === selectedAccount?.flavor && a.account_id !== selectedAccount?.account_id)
+                ? () => transferSource = selectedAccount : undefined}
               onOpenCompare={handleOpenCompare}
               onOpenTreeFile={(rel) => {
                 initialTreeRelPath = rel;
@@ -686,6 +690,17 @@
         initialName={armoryTarget.name}
         onClose={() => (armoryTarget = null)}
       />
+    {/if}
+
+    {#if transferSource && bootstrap}
+      <TransferDialog source={transferSource} {accounts} mains={bootstrap.config.main_character_per_account}
+        running={Boolean(bootstrap.running_wow_process)}
+        close={() => transferSource = null}
+        done={label => {
+          transferSource = null;
+          banner = { tone: "emerald", text: "Settings copied to " + label + ". Undo in Rollback History." };
+          refreshAll();
+        }} />
     {/if}
 
     {#if showBackupModal && selectedAccount}

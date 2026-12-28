@@ -186,13 +186,14 @@
 
       {#if inspection}
         <div class="p-3 text-xs bg-[#161920] space-y-2 border-b border-white/5">
-          <label><input type="checkbox" disabled={wowRunning||loading} bind:checked={unlocked} onchange={()=>action=null} /> Advanced · I know what I'm doing</label>
-          {#if unlocked && !wowRunning}
+          <label><input type="checkbox" disabled={loading} bind:checked={unlocked} onchange={()=>action=null} /> Advanced · I know what I'm doing</label>
+          {#if unlocked}
+            {#if wowRunning}<p class="text-[#E5A93B]">Draft only. Exit all WoW clients before saving. Changed files must be reopened.</p>{/if}
             {#if selected}
               <div class="break-all text-[#B3BED3]">{selected.path.join(" → ")} · {selected.kind}</div>
               {#if action}
                 <p class="text-[#E5A93B]">{action==="remove"?"Remove this entry and all its children?":"Save the new value?"} A rollback will be saved.</p>
-                <button class="mr-3 text-[#E55353]" disabled={loading} onclick={saveNode}>Confirm {action}</button>
+                <button class="mr-3 text-[#E55353]" disabled={loading || wowRunning} onclick={saveNode}>Confirm {action}</button>
                 <button onclick={()=>action=null}>Cancel</button>
               {:else}
                 <div class="flex flex-wrap gap-3 items-center">

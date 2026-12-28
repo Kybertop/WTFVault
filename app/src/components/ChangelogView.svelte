@@ -3,9 +3,15 @@
   import type { ChangelogRelease } from "../lib/types";
   import { getChangelog, openExternalUrl } from "../lib/api";
 
-  const CURRENT_VERSION = "0.7.1";
+  const CURRENT_VERSION = "0.8.0";
 
   const OFFLINE_FALLBACK: ChangelogRelease[] = [
+    {
+      tag_name: "v0.8.0", version: "0.8.0", name: "WTFVault v0.8.0",
+      published_at: "2026-12-28T00:00:00Z",
+      html_url: "https://github.com/Kybertop/WTFVault/releases/tag/v0.8.0",
+      body: "Transfer selected AddOn files and supported character profiles between local accounts. Preview, queue and undo changes.",
+    },
     {
       tag_name: "v0.7.1", version: "0.7.1", name: "WTFVault v0.7.1",
       published_at: "2026-12-27T00:00:00Z",

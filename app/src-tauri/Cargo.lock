@@ -6482,7 +6482,7 @@ dependencies = [
 
 [[package]]
 name = "wtfvault-app"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "chrono",
  "notify",
@@ -6504,7 +6504,7 @@ dependencies = [
 
 [[package]]
 name = "wtfvault-core"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "argon2",
  "async-trait",

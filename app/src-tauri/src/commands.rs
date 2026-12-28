@@ -1145,3 +1145,27 @@ pub async fn check_character_name_realms_cmd(
     )
     .await
 }
+
+use wtfvault_core::wow::transfer;
+
+#[tauri::command]
+pub async fn preview_transfer(
+    state: State<'_, Arc<AppState>>, request: transfer::Request,
+) -> Result<transfer::Preview, String> {
+    let _operation = state.operation.lock().await;
+    let root = state.config.lock().await.wow_root.clone().ok_or("Choose a WoW installation.")?;
+    tauri::async_runtime::spawn_blocking(move || transfer::preview(&root, &request))
+        .await.map_err(map_err)?.map_err(map_err)
+}
+
+#[tauri::command]
+pub async fn apply_transfer(
+    state: State<'_, Arc<AppState>>, request: transfer::Request, revision: String,
+) -> Result<String, String> {
+    let _operation = state.operation.lock().await;
+    let (cfg, _, data) = state.snapshot_context().await;
+    let root = cfg.wow_root.ok_or("Choose a WoW installation.")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        transfer::apply(&root, &data, &request, &revision, &SysinfoProcessChecker)
+    }).await.map_err(map_err)?.map_err(map_err)
+}

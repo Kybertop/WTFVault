@@ -643,3 +643,72 @@ fn insert_field(src:&mut String,path:&[String],key:&str,text:&str)->Option<()> {
     }
     Some(())
 }
+
+// Create only missing tables. Never replace an unrelated scalar with a table.
+fn ensure_branch(out: &mut String, path: &[String]) -> Option<()> {
+    if !parse_saved_variables(out).ok()?.contains_key(&path[0]) {
+        out.push_str(&format!("\n{} = {{}}\n", path[0]));
+    }
+    for i in 1..path.len() {
+        let (_, _, LuaValue::Table(parent)) = edit_range(out, &path[..i], true, false).ok()? else { return None };
+        if !parent.map.contains_key(&path[i]) {
+            insert_field(out, &path[..i], &path[i], "{}")?;
+        }
+    }
+    Some(())
+}
+
+// Copy AceDB profile data verbatim, including numeric keys and module profiles.
+pub fn transfer_profile(raw: &str, existing: &str, from: &str, to: &str) -> Option<String> {
+    let mut out = existing.to_owned();
+    let target = parse_saved_variables(existing).ok()?;
+    let mut copied = false;
+    for (root, value) in parse_saved_variables(raw).ok()? {
+        let LuaValue::Table(db) = value else { continue };
+        let Some(source) = db.get_table("profileKeys").and_then(|k| k.get_str(from)) else { continue };
+        let mut branches = Vec::new();
+        if db.get_table("profiles").and_then(|p| p.get_table(source)).is_some() {
+            branches.push(vec![root.clone(), "profiles".into()]);
+        }
+        if let Some(ns) = db.get_table("namespaces") {
+            for (name, value) in &ns.map {
+                let LuaValue::Table(module) = value else { continue };
+                if module.get_table("profiles").and_then(|p| p.get_table(source)).is_some() {
+                    branches.push(vec![root.clone(), "namespaces".into(), name.clone(), "profiles".into()]);
+                }
+            }
+        }
+        if branches.is_empty() { return None }
+        let mut used = std::collections::BTreeSet::new();
+        if let Some(LuaValue::Table(dest)) = target.get(&root) {
+            if let Some(keys) = dest.get_table("profileKeys") {
+                for value in keys.map.values() {
+                    if let LuaValue::String(s) = value { used.insert(s.as_str()); }
+                }
+            }
+            if let Some(p) = dest.get_table("profiles") { used.extend(p.map.keys().map(String::as_str)); }
+            if let Some(ns) = dest.get_table("namespaces") {
+                for value in ns.map.values() {
+                    if let LuaValue::Table(t) = value {
+                        if let Some(p) = t.get_table("profiles") { used.extend(p.map.keys().map(String::as_str)); }
+                    }
+                }
+            }
+        }
+        let label: String = to.chars().take(30).collect();
+        let name = (1..=9999).map(|i| format!("WTFVault {label} #{i}")).find(|s| !used.contains(s.as_str()))?;
+        for mut path in branches {
+            path.push(source.to_owned());
+            let (start, end, _) = edit_range(raw, &path, true, false).ok()?;
+            path.pop();
+            ensure_branch(&mut out, &path)?;
+            insert_field(&mut out, &path, &name, &raw[start..end])?;
+        }
+        let keys = [root, "profileKeys".into()];
+        ensure_branch(&mut out, &keys)?;
+        insert_field(&mut out, &keys, to, &escape_lua_string(&name))?;
+        copied = true;
+    }
+    parse_saved_variables(&out).ok()?;
+    copied.then_some(out)
+}
