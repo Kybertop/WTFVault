@@ -1,22 +1,14 @@
-# WTFVault 0.8.0
+# WTFVault 0.9.0
 
-## Transfer selected AddOns between accounts
+## Media widget for Windows
 
-1. Open the source account in **Account Overview** and choose **Transfer AddOns**. This appears when another local account exists in the same game version.
-2. Select the destination. Choose both characters for character settings. Configured mains are preselected when available.
-3. Search for AddOns and change **Skip** only for the files you want.
-4. Choose **Review transfer**. Check the destination and file actions before copying. Use **Rollback History** to undo.
+- Click the music note beside **Play WoW** and enable the widget. Start playback in a Windows media player or compatible browser and switch to windowed or borderless WoW.
+- Control the current Windows media session with **Previous**, **Play/Pause** and **Next**. Support varies by player and website. Unavailable controls are dimmed. Album art appears only when available.
+- Choose Modern or Classic, adjust opacity or show on hover. Unlock the position and drag the title in WoW, then lock again for hover mode. Reset position returns it to the upper right.
+- The widget follows the foreground WoW window. Keep WTFVault open or in the tray. Settings stay on this PC.
 
-| Option | What changes |
-| --- | --- |
-| Profile only | Creates a separate copy of a supported AceDB profile and its saved module profiles. Assigns it to the destination character. Unsupported profiles stop the review. |
-| Character file | Copies the selected per-character SavedVariables file into the chosen character folder. |
-| Full account file | Copies the whole selected AddOn file. This can overwrite other characters’ profiles, history and statistics in that file. Requires confirmation. |
+## Optional Companion 0.3.1 integration
 
-This is a one-time local copy. Source files, account names, main character assignments and unselected files stay intact. Normal cloud sync settings still apply. The transfer excludes WTFVault.lua. Select up to 128 MB of source and destination data per batch.
+Enable **Hide in combat · WoW Edit Mode** and type **/wvmedia** once in game. The command toggles a small three-color marker in the upper left. While enabled, the desktop widget samples three points there to hide in combat and unlock dragging in Edit Mode. No screenshots are saved. Without the marker, normal desktop controls still work. UI scaling, hidden game UI, HDR or other overlays may prevent marker detection.
 
-## While WoW is running
-
-- Review and approve a transfer with **Queue after exit**. Keep the dialog open until all WoW clients exit. Cancel anytime while waiting.
-- If selected files change before copying, review again. WoW can rewrite SavedVariables on logout or /reload.
-- Draft advanced edits in **Settings Tree Browser** while playing. Saving requires all clients to close.
+Exit all WoW clients before updating Companion. With automatic installation enabled, open WTFVault before starting WoW. The widget is a separate Windows overlay and requires no Spotify sign-in.

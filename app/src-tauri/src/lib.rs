@@ -1,4 +1,5 @@
 mod commands;
+mod media;
 mod model_proxy;
 mod daemon;
 mod tray;
@@ -118,6 +119,9 @@ pub fn run() {
             commands::google_drive_login,
             commands::google_drive_logout,
             commands::set_e2ee_passphrase,
+            media::media_layout,
+            media::media_track,
+            media::media_control,
             commands::trigger_popout,
             commands::dismiss_popout,
             commands::check_for_update,
@@ -135,7 +139,7 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if window.label() == "popout" {
+            if matches!(window.label(), "popout" | "media") {
                 if let WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
                     let _ = window.hide();

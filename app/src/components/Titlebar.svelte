@@ -10,6 +10,7 @@
     cloudConnected = false,
     refreshing = false,
     onPlay,
+    onMedia,
     onRefresh,
     onOpenChangelog,
   }: {
@@ -20,6 +21,7 @@
     cloudConnected: boolean;
     refreshing?: boolean;
     onPlay: () => void;
+    onMedia: () => void;
     onRefresh?: () => void;
     onOpenChangelog?: () => void;
   } = $props();
@@ -77,6 +79,9 @@
   </div>
 
   <div data-tauri-drag-region class="flex items-center gap-2">
+    <button onclick={onMedia} title="Media widget" aria-label="Media widget" class="rounded-md p-1.5 text-[#94a8ca] hover:bg-[#242a36] hover:text-white">
+      <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 17V5l12-2v12M9 9l12-2"/><ellipse cx="6" cy="17" rx="3" ry="2.5"/><ellipse cx="18" cy="15" rx="3" ry="2.5"/></svg>
+    </button>
     <button onclick={onPlay} class="flex items-center gap-1.5 rounded-md bg-[#5B8DEF] px-3 py-1 text-[11px] font-semibold text-[#080f1c] transition-colors hover:bg-[#82aaff]">
       <svg aria-hidden="true" class="size-3" viewBox="0 0 16 16" fill="currentColor"><path d="M3 2a1 1 0 0 1 1.5-.87l10 6a1 1 0 0 1 0 1.74l-10 6A1 1 0 0 1 3 14Z"/></svg>
       Play WoW

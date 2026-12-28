@@ -31,6 +31,7 @@
     installUpdateAndRelaunch,
     syncCloudSettings,
   } from "./lib/api";
+  import MediaSettings from "./components/MediaSettings.svelte";
   import GameLauncher from "./components/GameLauncher.svelte";
   import Titlebar from "./components/Titlebar.svelte";
   import Sidebar, { type NavView } from "./components/Sidebar.svelte";
@@ -69,6 +70,7 @@
   let startupSettingsPulled = false;
   let banner = $state<{ tone: "emerald" | "crimson"; text: string } | null>(null);
   let transferSource = $state<AccountSummary | null>(null);
+  let showMedia = $state(false);
   let showLauncher = $state(false);
   let showWizard = $state(false);
   let syncProgress = $state<SyncProgress | null>(null);
@@ -465,11 +467,13 @@
       syncStatusLabel={headerStatus.label}
       syncStatusTone={headerStatus.tone}
       {refreshing}
+      onMedia={() => showMedia = true}
       onPlay={() => showLauncher = true}
       onRefresh={handleManualRefresh}
       onOpenChangelog={() => (activeView = "changelog")}
     />
 
+    {#if showMedia}<MediaSettings close={() => showMedia = false} />{/if}
     {#if showLauncher}
       <GameLauncher
         flavors={bootstrap.flavors}

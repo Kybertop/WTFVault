@@ -6482,8 +6482,9 @@ dependencies = [
 
 [[package]]
 name = "wtfvault-app"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "notify",
  "notify-debouncer-mini",
@@ -6498,13 +6499,14 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "windows 0.61.3",
  "windows-sys 0.61.2",
  "wtfvault-core",
 ]
 
 [[package]]
 name = "wtfvault-core"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "argon2",
  "async-trait",

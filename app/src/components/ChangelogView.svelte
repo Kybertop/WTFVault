@@ -3,9 +3,15 @@
   import type { ChangelogRelease } from "../lib/types";
   import { getChangelog, openExternalUrl } from "../lib/api";
 
-  const CURRENT_VERSION = "0.8.0";
+  const CURRENT_VERSION = "0.9.0";
 
   const OFFLINE_FALLBACK: ChangelogRelease[] = [
+    {
+      tag_name: "v0.9.0", version: "0.9.0", name: "WTFVault v0.9.0",
+      published_at: "2026-12-28T00:00:00Z",
+      html_url: "https://github.com/Kybertop/WTFVault/releases/tag/v0.9.0",
+      body: "Control Windows media over WoW. Optional album art, hover mode and combat hiding via Companion.",
+    },
     {
       tag_name: "v0.8.0", version: "0.8.0", name: "WTFVault v0.8.0",
       published_at: "2026-12-28T00:00:00Z",
