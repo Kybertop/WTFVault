@@ -1007,9 +1007,7 @@ pub async fn install_update_and_relaunch(
     use wtfvault_core::updater::{claim_auto_update, replace_and_start};
     let _operation = state.operation.try_lock()
         .map_err(|_| "Another operation is in progress. Try again when it finishes.")?;
-    if SysinfoProcessChecker.running_wow_process().is_some() {
-        return Err("Close WoW before updating WTFVault.".into());
-    }
+    // This transaction replaces only the desktop executable. Companion has its own game lock.
     // Never use download URLs supplied by a webview.
     let target_info = check_latest_release(env!("CARGO_PKG_VERSION")).await.map_err(map_err)?;
     if !target_info.update_available {
@@ -1035,9 +1033,6 @@ pub async fn install_update_and_relaunch(
 
     let install = async {
         let bytes = download_and_verify_update(&target_info, Some(cb)).await.map_err(map_err)?;
-        if SysinfoProcessChecker.running_wow_process().is_some() {
-            return Err("WoW started. Update postponed.".to_string());
-        }
         let current = std::env::current_exe().map_err(map_err)?;
         replace_and_start(&current, &bytes, |path| {
             std::process::Command::new(path)

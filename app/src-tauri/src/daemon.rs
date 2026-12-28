@@ -46,7 +46,8 @@ pub fn start_background_daemon(app: AppHandle, state: Arc<AppState>) {
     let state_loop = state.clone();
     tauri::async_runtime::spawn(async move {
         let checker = SysinfoProcessChecker;
-        let mut was_wow_running = false;
+        // A desktop update can restart the daemon while the game is still open.
+        let mut was_wow_running = checker.running_wow_process().is_some();
         let mut ticks_since_sync: u64 = 0;
         let mut startup = true;
         let mut ready = std::collections::BTreeSet::new();
@@ -61,6 +62,15 @@ pub fn start_background_daemon(app: AppHandle, state: Arc<AppState>) {
 
             if was_wow_running && !is_running {
                 tokio::time::sleep(Duration::from_secs(3)).await;
+                {
+                    let _operation = state_loop.operation.lock().await;
+                    let cfg = state_loop.config.lock().await.clone();
+                    if cfg.auto_install_addon && checker.running_wow_process().is_none() {
+                        if let Some(root) = cfg.wow_root.as_deref() {
+                            crate::commands::ensure_companion_addon_for_root(root);
+                        }
+                    }
+                }
                 run_auto_sync_cycle(&app_loop, &state_loop, &mut ready, !startup).await;
                 startup = false;
                 ticks_since_sync = 0;

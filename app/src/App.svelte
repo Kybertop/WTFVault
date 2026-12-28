@@ -78,6 +78,21 @@
   let updateAvailable = $state<UpdateInfo | null>(null);
   let updateProgress = $state<UpdateProgress | null>(null);
   let startupUpdateChecked = false;
+  let installingUpdate = $state(false);
+  let updateBlocked = $derived(busy || installingUpdate || !!transferSource ||
+    !!pendingConfirmation || (!!syncProgress && syncProgress.phase !== "done"));
+
+  async function installDesktopUpdate(info: UpdateInfo, automatic = false) {
+    if (updateBlocked) return;
+    installingUpdate = true;
+    try {
+      await installUpdateAndRelaunch(info, automatic);
+    } catch (err) {
+      banner = { tone: "crimson", text: (automatic ? "Auto-update failed: " : "") + String(err) };
+    } finally {
+      installingUpdate = false;
+    }
+  }
 
   let selectedAccount = $derived(
     accounts.find((a) => a.flavor + "::" + a.account_id === selectedKey) ?? null
@@ -159,24 +174,24 @@
     if (!bs.config.onboarding_completed) {
       showWizard = true;
     }
+    let settingsPull: Promise<void> | undefined;
     if (!startupSettingsPulled && bs.cloud_auth.connected && isTauriRuntime()) {
       startupSettingsPulled = true;
-      syncCloudSettings()
-        .then((merged) => {
-          if (merged) refreshAll();
+      settingsPull = syncCloudSettings()
+        .then(async (merged) => {
+          if (merged) await refreshAll();
         })
         .catch(() => {});
     }
     if (!startupUpdateChecked && isTauriRuntime()) {
       startupUpdateChecked = true;
       checkForUpdate()
-        .then((info) => {
+        .then(async (info) => {
+          await settingsPull;
           if (info.update_available) {
             updateAvailable = info;
-            if (bs.config.auto_update_enabled && !bs.running_wow_process && !busy && !showWizard) {
-              installUpdateAndRelaunch(info, true).catch((err) => {
-                banner = { tone: "crimson", text: "Auto-update failed: " + String(err) };
-              });
+            if (bootstrap?.config.auto_update_enabled && !showWizard) {
+              await installDesktopUpdate(info, true);
             }
           }
         })
@@ -515,16 +530,14 @@
           </div>
         {:else if updateAvailable && updateAvailable.update_available}
           <div class="mx-6 mt-4 px-3.5 py-2 rounded-md border bg-[#5B8DEF]/10 border-[#5B8DEF]/35 text-[#EDEFF5] flex items-center justify-between gap-3 text-[12px]">
-            <span>WTFVault v{updateAvailable.latest_version} is available (current v{updateAvailable.current_version}).</span>
+            <span>WTFVault v{updateAvailable.latest_version} is available. {bootstrap.running_wow_process ? "Only WTFVault will restart. WoW stays open." : ""}</span>
             <div class="flex items-center gap-2 shrink-0">
               <button
-                disabled={busy || Boolean(bootstrap.running_wow_process)}
-                onclick={() => updateAvailable && installUpdateAndRelaunch(updateAvailable).catch(err => {
-                  banner = { tone: "crimson", text: String(err) };
-                })}
+                disabled={updateBlocked}
+                onclick={() => updateAvailable && installDesktopUpdate(updateAvailable)}
                 class="px-2.5 py-1 rounded bg-[#5B8DEF] hover:bg-[#4C7FE2] text-[#0B0C0F] font-medium text-[11.5px]"
               >
-                {bootstrap.running_wow_process ? "Close WoW to update" : "Update Now"}
+                {installingUpdate ? "Updating…" : "Update Now"}
               </button>
               <button onclick={() => (updateAvailable = null)} class="font-mono-code text-[11px] text-[#8E95A5] hover:text-[#EDEFF5]">
                 x

@@ -3,9 +3,15 @@
   import type { ChangelogRelease } from "../lib/types";
   import { getChangelog, openExternalUrl } from "../lib/api";
 
-  const CURRENT_VERSION = "0.9.0";
+  const CURRENT_VERSION = "0.9.1";
 
   const OFFLINE_FALLBACK: ChangelogRelease[] = [
+    {
+      tag_name: "v0.9.1", version: "0.9.1", name: "WTFVault v0.9.1",
+      published_at: "2026-12-28T00:00:00Z",
+      html_url: "https://github.com/Kybertop/WTFVault/releases/tag/v0.9.1",
+      body: "Update WTFVault while playing. Only the desktop app restarts. Companion updates wait until all WoW clients exit.",
+    },
     {
       tag_name: "v0.9.0", version: "0.9.0", name: "WTFVault v0.9.0",
       published_at: "2026-12-28T00:00:00Z",
@@ -46,7 +52,7 @@
       tag_name: "v0.6.1", version: "0.6.1", name: "WTFVault v0.6.1",
       published_at: "2026-12-27T00:00:00Z",
       html_url: "https://github.com/Kybertop/WTFVault/releases/tag/v0.6.1",
-      body: "Prevents update restart loops and duplicate tray processes. Close WoW before updating.",
+      body: "Prevents update restart loops and duplicate tray processes.",
     },
     {
       tag_name: "v0.6.0", version: "0.6.0", name: "WTFVault v0.6.0",
